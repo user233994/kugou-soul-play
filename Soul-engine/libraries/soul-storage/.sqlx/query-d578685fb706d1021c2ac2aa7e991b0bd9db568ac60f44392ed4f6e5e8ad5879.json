@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT artist_id as 'artist_id!', COUNT(DISTINCT track_id) as count\n         FROM track_artists\n         GROUP BY artist_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "artist_id!",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "count",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d578685fb706d1021c2ac2aa7e991b0bd9db568ac60f44392ed4f6e5e8ad5879"
+}

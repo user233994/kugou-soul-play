@@ -1,0 +1,5 @@
+This distribution includes third-party components retaining their own licenses.
+BASS/ManagedBass, Microsoft Visual C++ redistributables and bundled Avalonia/.NET/Skia dependencies are not relicensed by this package.
+For commercial use, review BASS licensing and all dependency notices.
+Corresponding integration source is distributed alongside this archive.
+libsoxr remains a replaceable DLL; its unmodified original source archive and LGPL terms are included.

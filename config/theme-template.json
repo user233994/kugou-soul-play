@@ -1,0 +1,36 @@
+{
+  // 自制主题模板示例（支持 // 注释与尾随逗号）
+  // 复制本文件并改名（如 my-theme.json），修改下方 #RRGGBB 颜色代码后：
+  // 1. 在播放器「设置 -> 常规 -> 主题配色」点击「导入主题」选择该文件；或
+  // 2. 直接放入程序目录的 themes/（或 data/themes/）文件夹后在下拉框切换。
+  "name": "暖砂米白（模板示例）",
+  "baseTheme": "Light",
+
+  // 亮色模式配色（未填写的字段会自动回退到默认银灰薄荷配色）
+  "light": {
+    "primaryColor": "#7A5C38",       // 主强调色：激活按钮、开关、选中文字、播放进度条
+    "accentColor": "#A37E52",        // 次强调色：渐变与悬停高亮
+    "windowBackground": "#F3EFEA",   // 窗口主背景色（每日推荐顶部横幅渐变也会自动匹配此颜色）
+    "strongBackground": "#EAE3DA",   // 抽屉、侧栏分组与次级底色
+    "cardBackground": "#F8F5F0",     // 卡片、侧边栏与底部播放栏背景色
+    "borderColor": "#D6CEC2",        // 卡片描边与分割线颜色
+    "textColor": "#332E29",          // 主要文字颜色
+    "secondaryTextColor": "#6E655C", // 次要说明文字与表头颜色
+    "sliderTrackColor": "#D8D0C5",   // 进度条未播放轨道底色
+    "svgIconColor": "#332E29"        // 界面矢量图标颜色
+  },
+
+  // 暗色模式配色（切换「主题模式」月亮开关时自动使用此段）
+  "dark": {
+    "primaryColor": "#C8A273",
+    "accentColor": "#DDBB8E",
+    "windowBackground": "#171513",
+    "strongBackground": "#201D1A",
+    "cardBackground": "#24201D",
+    "borderColor": "#3A342E",
+    "textColor": "#F2ECE4",
+    "secondaryTextColor": "#A99F94",
+    "sliderTrackColor": "#40FFFFFF",
+    "svgIconColor": "#EADBC8"
+  }
+}

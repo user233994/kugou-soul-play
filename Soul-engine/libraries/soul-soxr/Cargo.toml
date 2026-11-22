@@ -1,0 +1,10 @@
+[package]
+name = "soul-soxr"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-2.1-or-later"
+description = "Streaming phase-aware bindings to vendored libsoxr"
+
+[build-dependencies]
+cmake = "0.1"
+cc = "1"

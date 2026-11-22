@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "uiUpstream": {
+    "project": "KugouMusic.NET",
+    "displayName": "KA Music",
+    "author": "Linsxyx",
+    "repository": "https://github.com/Linsxyx/KugouMusic.NET",
+    "readmeVersionLabel": "v4.1.0",
+    "snapshotKind": "Provided master source archive, extracted locally without Git metadata",
+    "exactTag": null,
+    "exactCommit": null,
+    "versionEvidence": {
+      "file": "README.md",
+      "section": "更新日志",
+      "firstEntry": "v4.1.0"
+    },
+    "defaultBuildVersion": "1.0.0",
+    "releaseVersionInput": "BUILD_VERSION, injected from Git tag by upstream release workflow",
+    "originalReadmeSHA256": "70636ee0cd4a13d7441cde4fcbe57a3fc66a69c7112095bca95c846c3ee01121",
+    "originalApplicationProjectSHA256": "11f0391d7d71d2d5ae77bf8326dee48a0acb75573e58a7c8472aa57ea2975faa",
+    "note": "Version attribution is based on the supplied source README, not a verified match to the v4.1.0 release tag."
+  },
+  "integration": {
+    "baseline": "FmStrategies-Defaults",
+    "binaryBuildDate": "2026-10-22",
+    "sourcePreparationDate": "2026-11-12",
+    "finalVersionOnly": true
+  }
+}

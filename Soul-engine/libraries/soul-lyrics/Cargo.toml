@@ -1,0 +1,14 @@
+[package]
+name = "soul-lyrics"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[dependencies]
+serde.workspace = true
+lofty.workspace = true
+encoding_rs = "0.8"
+
+[dev-dependencies]
+tempfile.workspace = true
+hound = "3.5"

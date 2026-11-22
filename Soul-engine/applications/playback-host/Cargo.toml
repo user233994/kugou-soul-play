@@ -1,0 +1,11 @@
+[package]
+name = "soul-playback-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+soul-audio-desktop = { path = "../../libraries/soul-audio-desktop", default-features = false, features = ["r8brain", "wasapi-exclusive", "effects", "volume-leveling"] }
+soul-playback.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
