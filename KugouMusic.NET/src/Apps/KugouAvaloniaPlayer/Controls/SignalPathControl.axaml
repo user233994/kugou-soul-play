@@ -1,0 +1,36 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:KugouAvaloniaPlayer.ViewModels"
+             x:Class="KugouAvaloniaPlayer.Controls.SignalPathControl"
+             x:DataType="vm:PlayerViewModel">
+    <Border Padding="8" CornerRadius="8" BorderThickness="1"
+            BorderBrush="{DynamicResource SukiBorderBrush}" Background="{DynamicResource SukiCardBackground}">
+        <StackPanel Spacing="5">
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="音频链路" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource SukiText}" />
+                <ToggleButton Grid.Column="1" Content="{Binding ExclusiveButtonText}"
+                              IsChecked="{Binding SoulExclusivePreference, Mode=OneWay}"
+                              IsEnabled="{Binding CanToggleSoulExclusive}"
+                              Command="{Binding ToggleSoulExclusiveCommand}"
+                              Padding="6,3" FontSize="11"
+                              ToolTip.Tip="立即切换独占；暂停会释放设备，但保留启用偏好。" />
+            </Grid>
+            <Grid ColumnDefinitions="34,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="3">
+                <TextBlock Grid.ColumnSpan="2" Text="{Binding SignalStatus}" FontSize="10.5"
+                           Foreground="{DynamicResource SukiLowText}" TextWrapping="Wrap" />
+                <TextBlock Grid.Row="1" Text="源" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SourceSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
+                           ToolTip.Tip="{Binding SourceSignal}" Foreground="{DynamicResource SukiText}" />
+                <TextBlock Grid.Row="2" ToolTip.Tip="F32 表示 32 位浮点 PCM；ch 表示声道数。" Text="播放流" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding StreamSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
+                           ToolTip.Tip="{Binding StreamSignal}" Foreground="{DynamicResource SukiText}" />
+                <TextBlock Grid.Row="3" Text="输出" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
+                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding OutputSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
+                           ToolTip.Tip="{Binding OutputDeviceSignal}" Foreground="{DynamicResource SukiText}" />
+                <TextBlock Grid.Row="4" Text="重采样" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
+                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding ResamplerSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
+                           ToolTip.Tip="{Binding ResamplerSignal}" Foreground="{DynamicResource SukiText}" />
+            </Grid>
+        </StackPanel>
+    </Border>
+</UserControl>

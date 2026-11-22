@@ -1,0 +1,29 @@
+[package]
+name = "soul-storage"
+version = "0.1.18"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+soul-core = { workspace = true, features = ["sqlx-support"] }
+sqlx = { workspace = true, features = ["macros", "migrate"] }
+tokio.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+sha2 = "0.10"  # Migration checksums (same algorithm sqlx uses)
+
+[dev-dependencies]
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = "3.24"
+rand = "0.8"
+
+[lints]
+workspace = true

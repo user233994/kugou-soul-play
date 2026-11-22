@@ -1,0 +1,14 @@
+{
+  "UseSoulPlayback": true,
+  "SoulExclusive": true,
+  "SoulSampleRate": 0,
+  "SoulResampler": "soxr",
+  "SoulResamplingQuality": "maximum",
+  "SoulPhase": "minimum",
+  "SoulDeviceBufferMs": 200,
+  "SoulReadAheadMs": 3000,
+  "MusicQuality": "high",
+  "SoulAutoSwitchDevices": true,
+  "AppTheme": "SilverMint",
+  "AutoCheckUpdate": false
+}

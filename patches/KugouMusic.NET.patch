@@ -1,0 +1,3423 @@
+--- a/src/Apps/KgTest/Services/TerminalSessionPersistence.cs
++++ b/src/Apps/KgTest/Services/TerminalSessionPersistence.cs
+@@ -9,7 +9,7 @@
+     private const string ProtectedSessionPrefix = "KGSESSION:v1:";
+ 
+     private static readonly string SessionPath = Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++        SimpleAudio.IntegrationProfile.RoamingRoot,
+         "kugou",
+         "session.json");
+ 
+--- a/src/Apps/KgTest/Services/TerminalSettingsStore.cs
++++ b/src/Apps/KgTest/Services/TerminalSettingsStore.cs
+@@ -7,7 +7,7 @@
+ internal sealed class TerminalSettingsStore
+ {
+     private static readonly string SettingsPath = Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++        SimpleAudio.IntegrationProfile.RoamingRoot,
+         "kugou",
+         "KgTestTerminalSettings.json");
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/App.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/App.axaml
+@@ -46,6 +46,7 @@
+         <converters:WordLiftTransformConverter x:Key="WordLiftTransformConverter" />
+         <converters:RemoteImageSourceConverter x:Key="RemoteImageSourceConverter" />
+         <x:Boolean x:Key="KugouHeroBackgroundImageVisible">True</x:Boolean>
++        <SolidColorBrush x:Key="SoulThemeBackgroundBrush" Color="Transparent" />
+         <SolidColorBrush x:Key="KugouCustomBackgroundBrush" Color="Transparent" />
+     </Application.Resources>
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/App.axaml.cs
++++ b/src/Apps/KugouAvaloniaPlayer/App.axaml.cs
+@@ -98,6 +98,7 @@
+                 desktop.ShutdownRequested += (_, _) => mainWindow.CanClose = true;
+ 
+                 InitializeTrayIcon(playerVm, desktop, vm, mainWindowService);
++                ScheduleIntegrationSmoke(mainWindow, desktop, vm, playerVm);
+                 desktop.Exit += (s, e) =>
+                 {
+ #if KUGOU_MACOS
+@@ -128,21 +129,13 @@
+ 
+     private static void ApplySavedTheme()
+     {
+-        var theme = SettingsManager.Settings.AppTheme switch
+-        {
+-            AppSettings.ThemeDark => ThemeVariant.Dark,
+-            AppSettings.ThemeLight => ThemeVariant.Light,
+-            _ => null
+-        };
+-
+-        if (theme != null)
+-            SukiTheme.GetInstance().ChangeBaseTheme(theme);
++        SilverMintThemeService.Apply(SettingsManager.Settings.AppTheme);
+     }
+ 
+     private void ConfigureImageLoader()
+     {
+         var cacheFolder = Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
++            SimpleAudio.IntegrationProfile.LocalRoot,
+             "kugou",
+             "image-cache");
+ 
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/App.IntegrationSmoke.cs
+@@ -0,0 +1,105 @@
++using System;
++using System.IO;
++using System.Reflection;
++using System.Threading.Tasks;
++using Avalonia;
++using Avalonia.Controls.ApplicationLifetimes;
++using Avalonia.Media.Imaging;
++using Avalonia.Threading;
++using Avalonia.Controls;
++using Avalonia.VisualTree;
++using System.Linq;
++using KugouAvaloniaPlayer.ViewModels;
++using KugouAvaloniaPlayer.Views;
++
++namespace KugouAvaloniaPlayer;
++
++partial class App
++{
++    private void ScheduleIntegrationSmoke(MainWindow window, IClassicDesktopStyleApplicationLifetime desktop, MainWindowViewModel vm, PlayerViewModel player)
++    {
++        if(Environment.GetEnvironmentVariable("SOUL_KUGOU_SMOKE")!="1")return;
++        var directory=Environment.GetEnvironmentVariable("SOUL_KUGOU_SMOKE_OUTPUT");
++        var audio=Environment.GetEnvironmentVariable("SOUL_KUGOU_SMOKE_AUDIO");
++        if(string.IsNullOrWhiteSpace(directory)||string.IsNullOrWhiteSpace(audio))return;
++        Directory.CreateDirectory(directory);
++        window.Position=new PixelPoint(-12000,-12000);window.ShowInTaskbar=false;
++        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
++        timer.Tick+=async (_,_) =>
++        {
++            timer.Stop();
++            try
++            {
++                if(player.SoulBackend is not {} backend)throw new Exception("Expected Soul backend in isolated smoke profile");
++                player.MusicVolume=0;
++                var remote=Environment.GetEnvironmentVariable("SOUL_KUGOU_SMOKE_URL");
++                var song=new SongItem { LocalFilePath=remote==null?audio:null, RemoteUrl=remote,
++                    LocalSourceType=remote==null?null:Services.LocalMusicLibraryService.SourceTypeJellyfin,
++                    Name="音频链路验证（静音）",Singer="Soul × 酷狗",DurationSeconds=30,Hash="isolated-smoke" };
++                await player.PlaySongAsync(song, new[]{song});
++                await Task.Delay(1800);
++                if(!player.IsPlayingAudio || player.CurrentPositionSeconds<=0)throw new Exception("Normal frontend playback pipeline did not advance");
++                if(!player.SourceSignal.Contains("44.1"))throw new Exception("Source row missing actual 44.1 kHz: "+player.SourceSignal);
++                if(!player.StreamSignal.Contains("kHz"))throw new Exception("Stream row missing");
++                SaveWindow("full-window-signal-path.png");
++                await player.SetSoulExclusivePreferenceAsync(false);await Task.Delay(400);
++                if(player.SoulExclusivePreference||_exclusiveItem?.IsChecked!=false)throw new Exception("Tray/preference did not synchronize off");
++                await player.SetSoulExclusivePreferenceAsync(true);await Task.Delay(400);
++                if(!player.SoulExclusivePreference||_exclusiveItem?.IsChecked!=true)throw new Exception("Tray/preference did not synchronize on");
++                var settings=(SettingViewModel)typeof(MainWindowViewModel).GetField("_settingViewModel",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(vm)!;
++                vm.ActivePage=settings;await Task.Delay(600);
++                if(settings.SoulExclusive!=player.SoulExclusivePreference)throw new Exception("Settings preference is not synchronized");
++                if(settings.SoulDeviceBufferMs!=20 || settings.SoulReadAheadMs!=2000)throw new Exception("Saved buffer settings were not restored");
++                settings.SoulReadAheadMs=3000;await Task.Delay(500);
++                settings.SoulDeviceBufferMs=50;await Task.Delay(700);
++                await player.SetSoulExclusivePreferenceAsync(false);await player.SetSoulExclusivePreferenceAsync(true);await Task.Delay(400);
++                var buffers=backend.GetOutputStatus()!.Value.GetProperty("buffer_preferences");
++                if(buffers.GetProperty("device_ms").GetInt32()!=50 || buffers.GetProperty("read_ahead_ms").GetInt32()!=3000)throw new Exception("Buffer preferences were lost across quick toggles");
++                SaveWindow("full-window-settings.png");
++                var settingsView=window.GetVisualDescendants().OfType<SettingView>().FirstOrDefault();
++                var scroll=settingsView?.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
++                if(scroll!=null){scroll.Offset=new Vector(0,420);await Task.Delay(250);SaveWindow("full-window-buffers.png");}
++                if(Environment.GetEnvironmentVariable("SOUL_DEVICE_SWITCH_SMOKE")=="1")
++                {
++                    // Test profile only; keep the free speaker first to avoid taking the user's headset.
++                    var speaker=settings.SoulDevicePriorities.First(d=>d.Name.Contains("Realtek"));
++                    settings.SelectedSoulPriority=speaker;
++                    while(settings.SoulDevicePriorities.IndexOf(speaker)>0)settings.MoveSoulPriorityUpCommand.Execute(null);
++                    settings.SoulAutoSwitchDevices=true;await Task.Delay(500);
++                    if(settings.CanSelectSoulDevice)throw new Exception("Manual selector enabled in automatic mode");
++                    var toggle=settingsView!.GetVisualDescendants().OfType<ToggleSwitch>().Single(t=>Equals(t.Content,"自动切换"));
++                    if(toggle.IsChecked!=true)throw new Exception("Automatic switch binding failed");
++                    var priority=settingsView!.GetVisualDescendants().OfType<ListBox>().Single(l=>ReferenceEquals(l.ItemsSource,settings.SoulDevicePriorities));
++                    if(!priority.IsEffectivelyVisible)throw new Exception("Priority list did not expand");
++                    if(priority.GetVisualDescendants().OfType<TextBlock>().Any(t=>t.Text?.Contains("SoulDeviceOption")==true))throw new Exception("Device labels were not rendered");
++                    toggle.BringIntoView();await Task.Delay(150);
++                    if(scroll!=null)scroll.Offset=new Vector(0,scroll.Offset.Y+260);
++                    await Task.Delay(250);SaveWindow("device-switch-expanded.png");
++                    settings.SoulAutoSwitchDevices=false;
++                    settings.SelectedSoulPriority=speaker;settings.MoveSoulPriorityDownCommand.Execute(null);
++                    settings.MoveSoulPriorityUpCommand.Execute(null);await Task.Delay(500);
++                    settings.SoulAutoSwitchDevices=false;await Task.Delay(300);
++                    if(!settings.CanSelectSoulDevice || priority.IsEffectivelyVisible)throw new Exception("Manual/collapsed state failed");
++                    SaveWindow("device-switch-collapsed.png");
++                    var persisted=Services.SettingsManager.Settings;
++                    if(persisted.SoulAutoSwitchDevices!=false || persisted.SoulDevicePriorityIds.First()!=speaker.Id)
++                        throw new Exception("Device preferences were not persisted");
++                    File.WriteAllText(Path.Combine(directory,"device-switch-ui.result"),"PASS: toggle/binding/expanded priorities/reorder/manual state/persistence");
++                }
++                File.WriteAllText(Path.Combine(directory,"full-app-smoke.result"),$"PASS\n{player.SignalStatus}\n{player.SourceSignal}\n{player.StreamSignal}\n{player.OutputSignal}\n{player.ResamplerSignal}\nNormal frontend playback/progress, tray/settings quick toggle, and both buffer settings verified.\n");
++            }
++            catch(Exception ex){File.WriteAllText(Path.Combine(directory,"full-app-smoke.result"),"FAIL\n"+ex);}
++            finally{window.CanClose=true;desktop.Shutdown();}
++        };
++        timer.Start();
++        void SaveWindow(string name)
++        {
++            var size=window.ClientSize;
++            using var image=new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(size.Width),(int)Math.Ceiling(size.Height)),new Vector(96,96));
++            image.Render(window);
++#pragma warning disable CS0618
++            image.Save(Path.Combine(directory,name));
++#pragma warning restore CS0618
++        }
++    }
++}
+--- a/src/Apps/KugouAvaloniaPlayer/App.TrayIcon.cs
++++ b/src/Apps/KugouAvaloniaPlayer/App.TrayIcon.cs
+@@ -13,6 +13,7 @@
+ {
+     private PlayerViewModel? _playerViewModel;
+     private NativeMenuItem? _playPauseItem;
++    private NativeMenuItem? _exclusiveItem;
+     private TrayIcon? _trayIcon;
+ 
+     private void InitializeTrayIcon(PlayerViewModel player, IClassicDesktopStyleApplicationLifetime desktop,
+@@ -47,6 +48,16 @@
+         var nextItem = new NativeMenuItem("下一首");
+         nextItem.Click += (_, _) => _ = playbackCommands.PlayNextAsync();
+ 
++        _exclusiveItem = new NativeMenuItem("Soul 独占输出")
++        {
++            ToggleType = MenuItemToggleType.CheckBox,
++            IsChecked = player.SoulExclusivePreference,
++            IsEnabled = player.CanToggleSoulExclusive
++        };
++        _exclusiveItem.Click += (_, _) =>
++        {
++            if(player.ToggleSoulExclusiveCommand.CanExecute(null))player.ToggleSoulExclusiveCommand.Execute(null);
++        };
+         var sep2 = new NativeMenuItemSeparator();
+ 
+         var exitItem = new NativeMenuItem("退出");
+@@ -64,6 +75,7 @@
+             prevItem,
+             _playPauseItem,
+             nextItem,
++            _exclusiveItem,
+             sep2,
+             exitItem
+         };
+@@ -71,7 +83,7 @@
+         _trayIcon = new TrayIcon
+         {
+             Icon = icon,
+-            ToolTipText = "KA Music",
++            ToolTipText = "Soul × 酷狗",
+             Menu = menu,
+             IsVisible = true
+         };
+@@ -86,6 +98,11 @@
+     private void OnPlayerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+     {
+         if (e.PropertyName == nameof(PlayerViewModel.IsPlayingAudio)) UpdatePlayPauseText();
++        if(e.PropertyName is nameof(PlayerViewModel.SoulExclusivePreference) or nameof(PlayerViewModel.CanToggleSoulExclusive))
++            Dispatcher.Post(() => { if(_exclusiveItem != null && _playerViewModel != null) {
++                _exclusiveItem.IsChecked=_playerViewModel.SoulExclusivePreference;
++                _exclusiveItem.IsEnabled=_playerViewModel.CanToggleSoulExclusive;
++            }});
+     }
+ 
+     private void UpdatePlayPauseText()
+--- a/src/Apps/KugouAvaloniaPlayer/Controls/BottomPlaybackControl.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Controls/BottomPlaybackControl.axaml
+@@ -1,4 +1,5 @@
+ <UserControl xmlns="https://github.com/avaloniaui"
++             xmlns:seek="using:KugouAvaloniaPlayer.Controls"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:suki="https://github.com/kikipoulet/SukiUI"
+              xmlns:asyncImageLoader="clr-namespace:AsyncImageLoader;assembly=AsyncImageLoader.Avalonia"
+@@ -187,10 +188,11 @@
+                             Width="46"
+                             TextAlignment="Right"
+                             VerticalAlignment="Center" />
+-                        <Slider Grid.Column="1"
++                        <seek:PlaybackSeekSlider Grid.Column="1"
+                                 Minimum="0"
+                                 Maximum="{Binding Player.TotalDurationSeconds}"
+-                                Value="{Binding Player.CurrentPositionSeconds}"
++                                Value="{Binding Player.CurrentPositionSeconds, Mode=OneWay}"
++                                SeekController="{Binding Player.ProgressSeek}"
+                                 Margin="10,0"
+                                 IsSnapToTickEnabled="False"
+                                 HorizontalAlignment="Stretch"
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/Controls/PlaybackSeekSlider.cs
+@@ -0,0 +1,162 @@
++using System;
++using System.Linq;
++using Avalonia;
++using Avalonia.Controls;
++using Avalonia.Controls.Primitives;
++using Avalonia.Input;
++using Avalonia.Interactivity;
++using Avalonia.VisualTree;
++using KugouAvaloniaPlayer.Services;
++
++namespace KugouAvaloniaPlayer.Controls;
++
++/// <summary>
++/// A playback-only slider: capture press/drag across the entire hit area, preview immediately,
++/// and commit a single seek on release. Ordinary volume/settings sliders remain unchanged.
++/// </summary>
++public sealed class PlaybackSeekSlider : Slider
++{
++    public static readonly StyledProperty<PlaybackSeekController?> SeekControllerProperty =
++        AvaloniaProperty.Register<PlaybackSeekSlider, PlaybackSeekController?>(nameof(SeekController));
++
++    public PlaybackSeekController? SeekController
++    {
++        get => GetValue(SeekControllerProperty);
++        set => SetValue(SeekControllerProperty, value);
++    }
++
++    protected override Type StyleKeyOverride => typeof(Slider);
++    private IPointer? _pointer;
++    private PlaybackSeekController? _gestureController;
++    private double _grabOffset;
++
++    public PlaybackSeekSlider()
++    {
++        // Tunnel before the template's RepeatButtons/Thumb handle the pointer.
++        AddHandler(PointerPressedEvent, OnSeekPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
++        AddHandler(PointerMovedEvent, OnSeekMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
++        AddHandler(PointerReleasedEvent, OnSeekReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
++        AddHandler(PointerCaptureLostEvent, OnSeekCaptureLost, RoutingStrategies.Direct, handledEventsToo: true);
++    }
++
++    private void OnSeekPressed(object? sender, PointerPressedEventArgs e)
++    {
++        if (!IsEffectivelyEnabled || SeekController is not { } controller || Maximum <= Minimum || _pointer != null)
++            return;
++        if (e.Pointer.Type == PointerType.Mouse && !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
++            return;
++        controller.SetDuration(Maximum);
++        controller.BeginDrag();
++        if (!controller.IsDragging) return;
++        var position = e.GetPosition(this);
++        var thumb = e.Source as Thumb ?? (e.Source as Visual)?.FindAncestorOfType<Thumb>();
++        _grabOffset = thumb != null ? Value - ValueAtPoint(position) : 0;
++        _pointer = e.Pointer;
++        _gestureController = controller;
++        controller.Changed += OnGestureControllerChanged;
++        PseudoClasses.Set(":pressed", true);
++        e.Pointer.Capture(this);
++        Preview(position);
++        e.Handled = true;
++        e.PreventGestureRecognition();
++        Focus();
++    }
++
++    private void OnSeekMoved(object? sender, PointerEventArgs e)
++    {
++        if (_pointer?.Id != e.Pointer.Id) return;
++        if (_gestureController?.IsDragging != true) { CancelGesture(); return; }
++        Preview(e.GetPosition(this));
++        e.Handled = true;
++    }
++
++    private void OnSeekReleased(object? sender, PointerReleasedEventArgs e)
++    {
++        if (_pointer?.Id != e.Pointer.Id) return;
++        if (e.Pointer.Type == PointerType.Mouse && e.InitialPressMouseButton != MouseButton.Left) return;
++        if (_gestureController?.IsDragging != true) { CancelGesture(); return; }
++        Preview(e.GetPosition(this));
++        var pointer = _pointer;
++        var controller = _gestureController;
++        _pointer = null; // Releasing capture must not cancel the committed target.
++        _gestureController = null;
++        controller.Changed -= OnGestureControllerChanged;
++        PseudoClasses.Set(":pressed", false);
++        pointer.Capture(null);
++        controller.CommitDrag();
++        e.Handled = true;
++    }
++
++    private void OnSeekCaptureLost(object? sender, PointerCaptureLostEventArgs e)
++    {
++        if (_pointer?.Id != e.Pointer.Id) return;
++        var controller = _gestureController;
++        _pointer = null;
++        _gestureController = null;
++        if (controller != null) controller.Changed -= OnGestureControllerChanged;
++        PseudoClasses.Set(":pressed", false);
++        controller?.CancelDrag();
++    }
++
++    private void CancelGesture()
++    {
++        var pointer = _pointer;
++        var controller = _gestureController;
++        _pointer = null;
++        _gestureController = null;
++        if (controller != null) controller.Changed -= OnGestureControllerChanged;
++        PseudoClasses.Set(":pressed", false);
++        pointer?.Capture(null);
++        controller?.CancelDrag();
++    }
++
++    private void OnGestureControllerChanged()
++    {
++        if (_pointer != null && _gestureController?.IsDragging != true) CancelGesture();
++    }
++
++    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
++    {
++        // The captured controller, not the new property value, owns the old gesture.
++        if (change.Property == SeekControllerProperty ||
++            (change.Property == IsEffectivelyEnabledProperty && !IsEffectivelyEnabled))
++            CancelGesture();
++        base.OnPropertyChanged(change);
++    }
++
++    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
++    {
++        CancelGesture();
++        base.OnDetachedFromVisualTree(e);
++    }
++
++    private void Preview(Point point)
++    {
++        var value = Math.Clamp(ValueAtPoint(point) + _grabOffset, Minimum, Maximum);
++        // SetCurrentValue preserves the one-way display binding while the controller
++        // notifies all the other time labels/seek bars of the same preview.
++        SetCurrentValue(ValueProperty, value);
++        _gestureController?.Preview(value);
++    }
++
++    private double ValueAtPoint(Point point)
++    {
++        var thumb = this.GetVisualDescendants().OfType<Thumb>().FirstOrDefault();
++        var halfThumb = (thumb?.Bounds.Width ?? 12) / 2;
++        var usable = Math.Max(1, Bounds.Width - 2 * halfThumb);
++        var ratio = Math.Clamp((point.X - halfThumb) / usable, 0, 1);
++        if (IsDirectionReversed) ratio = 1 - ratio;
++        return Minimum + ratio * (Maximum - Minimum);
++    }
++
++    protected override void OnKeyDown(KeyEventArgs e)
++    {
++        var before = Value;
++        base.OnKeyDown(e);
++        if (Value != before)
++        {
++            SeekController?.SetDuration(Maximum);
++            SeekController?.RequestSeek(Value);
++        }
++    }
++}
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/Controls/SignalPathControl.axaml
+@@ -0,0 +1,36 @@
++<UserControl xmlns="https://github.com/avaloniaui"
++             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
++             xmlns:vm="using:KugouAvaloniaPlayer.ViewModels"
++             x:Class="KugouAvaloniaPlayer.Controls.SignalPathControl"
++             x:DataType="vm:PlayerViewModel">
++    <Border Padding="8" CornerRadius="8" BorderThickness="1"
++            BorderBrush="{DynamicResource SukiBorderBrush}" Background="{DynamicResource SukiCardBackground}">
++        <StackPanel Spacing="5">
++            <Grid ColumnDefinitions="*,Auto">
++                <TextBlock Text="音频链路" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource SukiText}" />
++                <ToggleButton Grid.Column="1" Content="{Binding ExclusiveButtonText}"
++                              IsChecked="{Binding SoulExclusivePreference, Mode=OneWay}"
++                              IsEnabled="{Binding CanToggleSoulExclusive}"
++                              Command="{Binding ToggleSoulExclusiveCommand}"
++                              Padding="6,3" FontSize="11"
++                              ToolTip.Tip="立即切换独占；暂停会释放设备，但保留启用偏好。" />
++            </Grid>
++            <Grid ColumnDefinitions="34,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="3">
++                <TextBlock Grid.ColumnSpan="2" Text="{Binding SignalStatus}" FontSize="10.5"
++                           Foreground="{DynamicResource SukiLowText}" TextWrapping="Wrap" />
++                <TextBlock Grid.Row="1" Text="源" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
++                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SourceSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
++                           ToolTip.Tip="{Binding SourceSignal}" Foreground="{DynamicResource SukiText}" />
++                <TextBlock Grid.Row="2" ToolTip.Tip="F32 表示 32 位浮点 PCM；ch 表示声道数。" Text="播放流" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
++                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding StreamSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
++                           ToolTip.Tip="{Binding StreamSignal}" Foreground="{DynamicResource SukiText}" />
++                <TextBlock Grid.Row="3" Text="输出" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
++                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding OutputSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
++                           ToolTip.Tip="{Binding OutputDeviceSignal}" Foreground="{DynamicResource SukiText}" />
++                <TextBlock Grid.Row="4" Text="重采样" FontSize="10.5" Foreground="{DynamicResource SukiLowText}" />
++                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding ResamplerSignal}" FontSize="10.5" TextTrimming="CharacterEllipsis"
++                           ToolTip.Tip="{Binding ResamplerSignal}" Foreground="{DynamicResource SukiText}" />
++            </Grid>
++        </StackPanel>
++    </Border>
++</UserControl>
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/Controls/SignalPathControl.axaml.cs
+@@ -0,0 +1,6 @@
++using Avalonia.Controls;
++namespace KugouAvaloniaPlayer.Controls;
++public partial class SignalPathControl : UserControl
++{
++    public SignalPathControl() { InitializeComponent(); }
++}
+--- a/src/Apps/KugouAvaloniaPlayer/Models/PersonalFmModels.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Models/PersonalFmModels.cs
+@@ -21,7 +21,8 @@
+ public enum PersonalFmSongPoolId
+ {
+     Taste = 0,
+-    Style = 1
++    Style = 1,
++    Explore = 2
+ }
+ 
+ public sealed record PersonalFmSongPoolOption(PersonalFmSongPoolId Value, string Label);
+@@ -80,7 +81,12 @@
+ 
+     public static string GetSongPoolLabel(PersonalFmSongPoolId songPoolId)
+     {
+-        return songPoolId == PersonalFmSongPoolId.Style ? "根据风格" : "根据口味";
++        return songPoolId switch
++        {
++            PersonalFmSongPoolId.Style => "根据风格",
++            PersonalFmSongPoolId.Explore => "探索",
++            _ => "根据口味"
++        };
+     }
+ }
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Models/SettingsModels.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Models/SettingsModels.cs
+@@ -167,10 +167,25 @@
+     public const string ThemeDefault = "Default";
+     public const string ThemeDark = "Dark";
+     public const string ThemeLight = "Light";
++    public const string ThemeSilverMint = "SilverMint";
+ 
+     public CloseBehavior CloseBehavior { get; set; } = CloseBehavior.MinimizeToTray;
+-    public string AppTheme { get; set; } = ThemeDefault;
++    public string AppTheme { get; set; } = ThemeSilverMint;
+     public string GlobalFontFamily { get; set; } = string.Empty;
++    public bool UseSoulPlayback { get; set; } = true;
++    public bool SoulExclusive { get; set; } = true;
++    public int SoulSampleRate { get; set; }
++    public string SoulResampler { get; set; } = "soxr";
++    public string SoulResamplingQuality { get; set; } = "high";
++    public string SoulPhase { get; set; } = "linear";
++    public string? SoulDeviceName { get; set; }
++    // Null migrates old settings: preserve an explicit manual selection.
++    public bool? SoulAutoSwitchDevices { get; set; }
++    public string? SoulManualDeviceId { get; set; }
++    public List<string> SoulDevicePriorityIds { get; set; } = new();
++    public Dictionary<string,string> SoulDevicePriorityNames { get; set; } = new();
++    public int? SoulDeviceBufferMs { get; set; }
++    public int SoulReadAheadMs { get; set; } = 5000;
+     public string MusicQuality { get; set; } = AudioQuality.Default;
+     public PlayMode PlaybackMode { get; set; } = PlayMode.Normal;
+     public PlaylistSongSortMode UserPlaylistSongSortMode { get; set; } = PlaylistSongSortMode.Default;
+@@ -179,7 +194,7 @@
+     public Dictionary<string, LocalPlaylistMeta> LocalPlaylistMetas { get; set; } = new();
+     public Dictionary<string, JellyfinServerSettings> JellyfinServers { get; set; } = new();
+     public string? LastJellyfinServerFingerprint { get; set; }
+-    public bool AutoCheckUpdate { get; set; } = true;
++    public bool AutoCheckUpdate { get; set; } = false;
+     public bool LinuxUseFullWindowDecorations { get; set; }
+     public bool UseCustomBackgroundImage { get; set; }
+     public string? CustomBackgroundImagePath { get; set; }
+--- a/src/Apps/KugouAvaloniaPlayer/Services/AppDbContext.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/AppDbContext.cs
+@@ -23,7 +23,7 @@
+ #endif
+ 
+     public static readonly string DatabasePath = Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++        SimpleAudio.IntegrationProfile.RoamingRoot,
+         "kugou",
+         "kugou-player.db");
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Services/FavoritePlaylistService.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/FavoritePlaylistService.cs
+@@ -939,7 +939,7 @@
+         try
+         {
+             var legacyPath = Path.Combine(
+-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++                SimpleAudio.IntegrationProfile.RoamingRoot,
+                 "kugou",
+                 "favorite_like_cache.json");
+             if (!File.Exists(legacyPath))
+@@ -1113,7 +1113,7 @@
+     {
+         var uid = GetCurrentUserId();
+         return Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++            SimpleAudio.IntegrationProfile.RoamingRoot,
+             "kugou",
+             $"favorite_like_cache_{uid}.json");
+     }
+--- a/src/Apps/KugouAvaloniaPlayer/Services/KugouSessionPersistence.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/KugouSessionPersistence.cs
+@@ -14,7 +14,7 @@
+     private const string StoreKey = "default";
+ 
+     private static readonly string SessionPath = Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++        SimpleAudio.IntegrationProfile.RoamingRoot,
+         "kugou",
+         "session.json");
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Services/LocalMusicLibraryService.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/LocalMusicLibraryService.cs
+@@ -94,7 +94,7 @@
+     public const string SourceTypeJellyfin = "Jellyfin";
+ 
+     private static readonly string _localSongCoverCacheDirectory = Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
++        SimpleAudio.IntegrationProfile.LocalRoot,
+         "kugou",
+         "local-song-covers");
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Services/PersistentLyricParseCache.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/PersistentLyricParseCache.cs
+@@ -252,7 +252,7 @@
+ 
+     private static string ResolveLocalCacheRoot()
+     {
+-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
++        var localAppData = SimpleAudio.IntegrationProfile.LocalRoot;
+         return string.IsNullOrWhiteSpace(localAppData)
+             ? Path.GetTempPath()
+             : localAppData;
+--- a/src/Apps/KugouAvaloniaPlayer/Services/PlaybackAudioEffectsService.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/PlaybackAudioEffectsService.cs
+@@ -12,7 +12,7 @@
+     IPlaybackCoordinator playbackCoordinator,
+     ILogger<PlaybackAudioEffectsService> logger)
+ {
+-    private readonly DualTrackAudioPlayer _player = playbackCoordinator.Player;
++    private readonly IAudioPlayer _player = playbackCoordinator.Player;
+     private bool _isVolumeNormalizationEnabled;
+ 
+     public void Initialize(bool volumeNormalizationEnabled)
+--- a/src/Apps/KugouAvaloniaPlayer/Services/PlaybackCoordinator.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/PlaybackCoordinator.cs
+@@ -11,7 +11,7 @@
+ 
+ public interface IPlaybackCoordinator : IDisposable
+ {
+-    DualTrackAudioPlayer Player { get; }
++    IAudioPlayer Player { get; }
+     Task<bool> LoadAsync(string source, string songName, float normalizationGain, TimeSpan timeout,
+         CancellationToken cancellationToken);
+     Task<bool> PrepareNextAsync(string source, string songName, float normalizationGain, TimeSpan timeout,
+@@ -28,7 +28,21 @@
+     };
+     private int _streamLoadOperationVersion;
+ 
+-    public DualTrackAudioPlayer Player { get; } = new();
++    public IAudioPlayer Player { get; } = CreatePlayer();
++
++    private static IAudioPlayer CreatePlayer()
++    {
++        var settings = SettingsManager.Settings;
++        if (!settings.UseSoulPlayback) return new DualTrackAudioPlayer();
++        var executable = Environment.GetEnvironmentVariable("SOUL_PLAYBACK_HOST")
++            ?? Path.Combine(AppContext.BaseDirectory, "soul-engine", "soul-playback-host.exe");
++        var player = new SoulAudioPlayer(executable, settings.SoulExclusive, settings.SoulSampleRate,
++            settings.SoulResampler, settings.SoulResamplingQuality, settings.SoulPhase, settings.SoulDeviceName, settings.SoulDeviceBufferMs, settings.SoulReadAheadMs);
++        if (OperatingSystem.IsWindows())
++            player.EnableDeviceRouting(settings.SoulAutoSwitchDevices ?? string.IsNullOrEmpty(settings.SoulDeviceName),
++                settings.SoulDevicePriorityIds ?? [], settings.SoulManualDeviceId, settings.SoulDeviceName);
++        return player;
++    }
+ 
+     public async Task<bool> LoadAsync(
+         string source,
+@@ -142,7 +156,7 @@
+         bool prepareOnly,
+         CancellationToken cancellationToken)
+     {
+-        if (!IsHttpUrl(source))
++        if (Player is SoulAudioPlayer || !IsHttpUrl(source))
+             return prepareOnly
+                 ? Player.PrepareNext(source, normalizationGain)
+                 : Player.Load(source, normalizationGain);
+@@ -210,6 +224,7 @@
+ 
+     public void InvalidatePendingLoads()
+     {
++        if(Player is SoulAudioPlayer soul)soul.CancelPendingLoad();
+         Interlocked.Increment(ref _streamLoadOperationVersion);
+     }
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Services/PlaybackHistoryService.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/PlaybackHistoryService.cs
+@@ -167,7 +167,7 @@
+     private string GetHistoryFilePath()
+     {
+         return Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++            SimpleAudio.IntegrationProfile.RoamingRoot,
+             "kugou",
+             $"playback_history_{GetCurrentUserId()}.json");
+     }
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/Services/PlaybackSeekController.cs
+@@ -0,0 +1,303 @@
++using System;
++using System.Threading;
++using System.Threading.Tasks;
++
++namespace KugouAvaloniaPlayer.Services;
++
++/// <summary>
++/// Separates the displayed seek preview from the decoder's confirmed position.
++/// One worker coalesces requests and cooperatively cancels obsolete work. In-flight
++/// synchronous native calls can finish, but cannot roll back a newer preview or show stale errors.
++/// </summary>
++public sealed class PlaybackSeekController : IDisposable
++{
++    private readonly object _gate = new();
++    private readonly Func<double, CancellationToken, Task<string?>> _seek;
++    private readonly Action<Action> _dispatch;
++    private readonly TimeProvider _clock;
++    private long _revision;
++    private bool _disposed, _workerRunning, _acknowledged;
++    private Request? _queued, _active;
++    private double _position, _actual, _duration, _target;
++    private bool _dragging, _pending;
++    private long _pendingSince;
++
++    private sealed class Request(long revision, double target)
++    {
++        public long Revision { get; } = revision;
++        public double Target { get; set; } = target;
++        public CancellationTokenSource Source { get; } = new();
++        public CancellationToken Cancellation => Source.Token;
++    }
++
++    public PlaybackSeekController(Func<double, CancellationToken, Task<string?>> seek,
++        Action<Action> dispatch, TimeProvider? clock = null)
++    {
++        _seek = seek;
++        _dispatch = dispatch;
++        _clock = clock ?? TimeProvider.System;
++    }
++
++    public event Action? Changed;
++    public event Action<string>? Failed;
++    public double Position { get { lock (_gate) return _position; } }
++    public bool IsDragging { get { lock (_gate) return _dragging; } }
++    public bool IsPending { get { lock (_gate) return _pending; } }
++
++    public void SetDuration(double duration)
++    {
++        Request? queued = null, active = null;
++        bool changed;
++        lock (_gate)
++        {
++            if (_disposed) return;
++            var normalized = double.IsFinite(duration) ? Math.Max(0, duration) : 0;
++            if (_duration == normalized) return;
++            _duration = normalized;
++            var position = Clamp(_position);
++            changed = _position != position;
++            _position = position;
++            _actual = Clamp(_actual);
++            _target = Clamp(_target);
++            if (_queued != null) _queued.Target = Clamp(_queued.Target);
++            if (_duration <= 0)
++            {
++                changed |= _dragging || _pending;
++                _dragging = _pending = _acknowledged = false;
++                ++_revision;
++                queued = _queued;
++                active = _active;
++                _queued = null;
++            }
++        }
++        Cancel(active);
++        CancelAndDispose(queued);
++        if (changed) Notify();
++    }
++
++    public void BeginDrag()
++    {
++        lock (_gate)
++        {
++            if (_disposed || _duration <= 0) return;
++            _dragging = true;
++        }
++        Notify();
++    }
++
++    public void Preview(double seconds)
++    {
++        lock (_gate)
++        {
++            if (!_dragging || _disposed || !double.IsFinite(seconds)) return;
++            var position = Clamp(seconds);
++            if (_position == position) return;
++            _position = position;
++        }
++        Notify();
++    }
++
++    public void CommitDrag()
++    {
++        double target;
++        lock (_gate)
++        {
++            if (!_dragging || _disposed) return;
++            _dragging = false;
++            target = _position;
++        }
++        RequestSeek(target);
++    }
++
++    public void CancelDrag()
++    {
++        lock (_gate)
++        {
++            if (!_dragging || _disposed) return;
++            _dragging = false;
++            _position = _pending ? _target : _actual;
++        }
++        Notify();
++    }
++
++    public void RequestSeek(double seconds)
++    {
++        bool startWorker;
++        Request? queued, active;
++        lock (_gate)
++        {
++            if (_disposed || _duration <= 0 || !double.IsFinite(seconds)) return;
++            _dragging = false;
++            _target = _position = Clamp(seconds);
++            _pending = true;
++            _acknowledged = false;
++            _pendingSince = _clock.GetTimestamp();
++            queued = _queued;
++            active = _active;
++            _queued = new Request(++_revision, _target);
++            startWorker = !_workerRunning;
++            _workerRunning = true;
++        }
++        // The UI observes the target before any backend call starts or is cancelled.
++        Notify();
++        Cancel(active);
++        CancelAndDispose(queued);
++        if (startWorker) _ = Task.Run(ProcessRequestsAsync);
++    }
++
++    public void UpdatePlaybackPosition(double seconds, bool allowForwardAdvance = true)
++    {
++        string? failure = null;
++        Request? queued = null, active = null;
++        long failureRevision = 0;
++        bool changed = false;
++        lock (_gate)
++        {
++            if (_disposed || !double.IsFinite(seconds)) return;
++            _actual = Clamp(seconds);
++            if (_dragging) return;
++            if (_pending)
++            {
++                var elapsed = _clock.GetElapsedTime(_pendingSince).TotalSeconds;
++                // Protocol acceptance is not decoder completion. Poll a matching actual position.
++                var match = Math.Abs(_actual - _target) <= 0.45;
++                if (allowForwardAdvance && _actual >= _target &&
++                    _actual - _target <= Math.Min(elapsed + 0.5, 2.5)) match = true;
++                if (_acknowledged && match)
++                {
++                    _pending = false;
++                    changed = true;
++                }
++                else if (elapsed >= 15)
++                {
++                    _pending = _acknowledged = false;
++                    failureRevision = ++_revision;
++                    queued = _queued;
++                    active = _active;
++                    _queued = null;
++                    changed = true;
++                    failure = "跳转超时，已恢复显示实际播放位置。";
++                }
++                else return;
++            }
++            changed |= _position != _actual;
++            _position = _actual;
++        }
++        Cancel(active);
++        CancelAndDispose(queued);
++        if (changed) Notify();
++        if (failure != null) NotifyFailure(failure, failureRevision);
++    }
++
++    /// <summary>Invalidate work when stopping, loading another source, or disposing.</summary>
++    public void Reset(double position, double duration)
++    {
++        Request? queued, active;
++        lock (_gate)
++        {
++            if (_disposed) return;
++            ++_revision;
++            queued = _queued;
++            active = _active;
++            _queued = null;
++            _dragging = _pending = _acknowledged = false;
++            _duration = double.IsFinite(duration) ? Math.Max(0, duration) : 0;
++            _position = _actual = _target = Clamp(position);
++        }
++        Cancel(active);
++        CancelAndDispose(queued);
++        Notify();
++    }
++
++    private async Task ProcessRequestsAsync()
++    {
++        while (true)
++        {
++            Request request;
++            CancellationToken cancellation;
++            lock (_gate)
++            {
++                if (_disposed || _queued == null)
++                {
++                    _workerRunning = false;
++                    return;
++                }
++                request = _queued;
++                cancellation = request.Cancellation;
++                _active = request;
++                _queued = null;
++            }
++            string? failure = null;
++            try
++            {
++                cancellation.ThrowIfCancellationRequested();
++                failure = await _seek(request.Target, cancellation).ConfigureAwait(false);
++            }
++            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
++            catch (Exception ex) { failure = ex.Message; }
++            bool changed = false;
++            lock (_gate)
++            {
++                if (!_disposed && request.Revision == _revision && !cancellation.IsCancellationRequested)
++                {
++                    if (failure == null)
++                        _acknowledged = true;
++                    else
++                    {
++                        _pending = _acknowledged = false;
++                        if (!_dragging) _position = _actual;
++                        changed = true;
++                    }
++                }
++                else failure = null;
++                _active = null;
++            }
++            request.Source.Dispose();
++            if (changed) Notify();
++            if (failure != null) NotifyFailure(failure, request.Revision);
++        }
++    }
++
++    // A captured active request may have completed and disposed its CTS before Cancel.
++    // Invoke cancellation outside _gate so cancellation callbacks cannot deadlock the state lock.
++    private static void Cancel(Request? request)
++    {
++        if (request == null) return;
++        try { request.Source.Cancel(); }
++        catch (ObjectDisposedException) { }
++    }
++    private static void CancelAndDispose(Request? request)
++    {
++        Cancel(request);
++        request?.Source.Dispose();
++    }
++
++    private double Clamp(double seconds) => Math.Clamp(double.IsFinite(seconds) ? seconds : 0, 0, _duration);
++    private void Notify() => _dispatch(() =>
++    {
++        lock (_gate) { if (_disposed) return; }
++        Changed?.Invoke();
++    });
++    private void NotifyFailure(string message, long revision) => _dispatch(() =>
++    {
++        lock (_gate) { if (_disposed || revision != _revision) return; }
++        Failed?.Invoke(message);
++    });
++
++    public void Dispose()
++    {
++        Request? queued, active;
++        lock (_gate)
++        {
++            if (_disposed) return;
++            _disposed = true;
++            ++_revision;
++            queued = _queued;
++            active = _active;
++            _queued = null;
++            _dragging = _pending = false;
++        }
++        Cancel(active);
++        CancelAndDispose(queued);
++    }
++}
+--- a/src/Apps/KugouAvaloniaPlayer/Services/SettingsService.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/SettingsService.cs
+@@ -36,7 +36,7 @@
+     private const string StoreKey = "app";
+ 
+     private static readonly string SettingsPath = Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++        SimpleAudio.IntegrationProfile.RoamingRoot,
+         "kugou",
+         "AvaloniaPlayerSettings.json");
+ 
+@@ -60,11 +60,23 @@
+                 AppSqliteStore.DeleteFileIfExists(SettingsPath);
+             }
+ 
++            var usePortableDefaults = string.IsNullOrWhiteSpace(json);
++            if (usePortableDefaults)
++            {
++                var defaultsPath = Path.Combine(AppContext.BaseDirectory, "portable-defaults.json");
++                if (!IntegrationProfile.IsPortable || !File.Exists(defaultsPath))
++                    return;
++
++                json = File.ReadAllText(defaultsPath);
++            }
++
+             if (string.IsNullOrWhiteSpace(json))
+                 return;
+ 
+             Settings = JsonSerializer.Deserialize(json, JsonContext.AppSettings) ?? new AppSettings();
+             NormalizeSettings();
++            if (usePortableDefaults)
++                Save();
+         }
+         catch (Exception ex)
+         {
+@@ -91,6 +103,7 @@
+     {
+         return theme switch
+         {
++            AppSettings.ThemeSilverMint => AppSettings.ThemeSilverMint,
+             AppSettings.ThemeDark => AppSettings.ThemeDark,
+             AppSettings.ThemeLight => AppSettings.ThemeLight,
+             _ => AppSettings.ThemeDefault
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/Services/SilverMintThemeService.cs
+@@ -0,0 +1,98 @@
++using System.Collections.Generic;
++using Avalonia;
++using Avalonia.Media;
++using Avalonia.Controls;
++using Avalonia.Controls.Primitives;
++using Avalonia.Controls.Presenters;
++using Avalonia.Controls.Templates;
++using Avalonia.Data;
++using SukiUI.Controls;
++using Avalonia.Styling;
++using KugouAvaloniaPlayer.Models;
++using SukiUI;
++
++namespace KugouAvaloniaPlayer.Services;
++
++/// <summary>Optional palette overlay; removing it restores the upstream Suki theme.</summary>
++public static class SilverMintThemeService
++{
++    private static SukiUI.Models.SukiColorTheme? PreviousAccent;
++    private static Style? CardStyle;
++    private static Style? WindowStyle;
++    private static Style? CardSurfaceStyle;
++    private static readonly Dictionary<string, (bool Present, object? Value)> Originals = new();
++
++    public static void Apply(string theme)
++    {
++        var app = Application.Current;
++        if (app == null) return;
++        if (PreviousAccent != null) { SukiTheme.GetInstance().ChangeColorTheme(PreviousAccent); PreviousAccent = null; }
++        foreach (var (key, original) in Originals)
++        {
++            if (original.Present) app.Resources[key] = original.Value;
++            else app.Resources.Remove(key);
++        }
++        Originals.Clear();
++        if (CardStyle != null) app.Styles.Remove(CardStyle);
++        if (WindowStyle != null) app.Styles.Remove(WindowStyle);
++        if (CardSurfaceStyle != null) app.Styles.Remove(CardSurfaceStyle);
++        CardStyle = null; WindowStyle = null; CardSurfaceStyle = null;
++        var mint = theme == AppSettings.ThemeSilverMint;
++        if (mint || theme == AppSettings.ThemeLight)
++            SukiTheme.GetInstance().ChangeBaseTheme(ThemeVariant.Light);
++        else if (theme == AppSettings.ThemeDark)
++            SukiTheme.GetInstance().ChangeBaseTheme(ThemeVariant.Dark);
++        if (!mint) return;
++        PreviousAccent = SukiTheme.GetInstance().ActiveColorTheme;
++        SukiTheme.GetInstance().ChangeColorTheme(new SukiUI.Models.SukiColorTheme("银灰薄荷", Color.Parse("#276249"), Color.Parse("#459269")));
++
++        void Set(string key, object value)
++        {
++            Originals[key] = (app.Resources.TryGetValue(key, out var previous), previous);
++            app.Resources[key] = value;
++        }
++        void Brush(string key, string color) => Set(key, new SolidColorBrush(Color.Parse(color)));
++        Brush("SoulThemeBackgroundBrush", "#EEF0F1");
++        Set("SukiCardBackground", Color.Parse("#EBF4EF"));
++        Set("SukiText", Color.Parse("#2E3836"));
++        Set("SukiLowText", Color.Parse("#5B6B66"));
++        Set("SukiBorderBrush", Color.Parse("#C3D0C9"));
++        Set("SukiPrimaryColor", Color.Parse("#276249"));
++        CardStyle = new Style(selector => selector.OfType<GlassCard>());
++        CardStyle.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, new SolidColorBrush(Color.Parse("#EBF4EF"))));
++        app.Styles.Add(CardStyle);
++        // Suki's opaque glass surface paints a fixed white layer over Background.
++        // Replace only opaque card templates while this palette is active; keep
++        // translucent interactive controls on the upstream template.
++        CardSurfaceStyle = new Style(selector => selector.OfType<GlassCard>().PropertyEquals(GlassCard.IsOpaqueProperty, true));
++        CardSurfaceStyle.Setters.Add(new Setter(TemplatedControl.TemplateProperty,
++            new FuncControlTemplate<GlassCard>((card, names) =>
++            {
++                var root = new Grid { Name = "RootPanel" };
++                names.Register("RootPanel", root);
++                var content = new ContentPresenter();
++                content.Bind(ContentPresenter.ContentProperty, new Binding("Content") { Source = card });
++                content.Bind(ContentPresenter.ContentTemplateProperty, new Binding("ContentTemplate") { Source = card });
++                content.Bind(ContentPresenter.PaddingProperty, new Binding("Padding") { Source = card });
++                var border = new Border { Background = new SolidColorBrush(Color.Parse("#EBF4EF")),
++                    BorderBrush = new SolidColorBrush(Color.Parse("#C3D0C9")), Child = content };
++                border.Bind(Border.CornerRadiusProperty, new Binding("CornerRadius") { Source = card });
++                border.Bind(Border.BorderThicknessProperty, new Binding("BorderThickness") { Source = card });
++                // Preserve Suki's required template parts for animation handlers.
++                // The opaque palette surface is above its decorative glass layers.
++                var light = new Border { Name = "PART_BorderCardLight" };
++                var dark = new Border { Name = "PART_BorderCardDark" };
++                var clip = new Border { Name = "PART_ClipBorder", ClipToBounds = true, Child = border };
++                clip.Bind(Border.CornerRadiusProperty, new Binding("CornerRadius") { Source = card });
++                names.Register("PART_BorderCardLight", light);
++                names.Register("PART_BorderCardDark", dark);
++                names.Register("PART_ClipBorder", clip);
++                root.Children.Add(light); root.Children.Add(dark); root.Children.Add(clip);
++                return root;
++            })));
++        app.Styles.Add(CardSurfaceStyle);
++        WindowStyle = new Style(selector => selector.OfType<Window>());
++        WindowStyle.Setters.Add(new Setter(TemplatedControl.ForegroundProperty, new SolidColorBrush(Color.Parse("#2E3836"))));
++        app.Styles.Add(WindowStyle);
++    }
++}
+--- a/src/Apps/KugouAvaloniaPlayer/Services/Startup/CrashReporting.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/Startup/CrashReporting.cs
+@@ -17,7 +17,7 @@
+ 
+     private static string LogDirectory =>
+         Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++            SimpleAudio.IntegrationProfile.RoamingRoot,
+             "kugou",
+             "logs");
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Services/Startup/StartupActivationPrimitives.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/Startup/StartupActivationPrimitives.cs
+@@ -5,8 +5,8 @@
+ 
+ internal static class StartupActivationConstants
+ {
+-    public const string MutexName = "KugouAvaloniaPlayer.SingleInstance";
+-    public const string PipeName = "KugouAvaloniaPlayer.StartupActivation";
++    public static readonly string MutexName = "SoulKugou.SingleInstance." + SimpleAudio.IntegrationProfile.InstanceSuffix;
++    public static readonly string PipeName = "SoulKugou.StartupActivation." + SimpleAudio.IntegrationProfile.InstanceSuffix;
+     public const string ActivateKind = "activate";
+ 
+     public const int ForwardRetryCount = 5;
+--- a/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/SystemMediaSessionService.Linux.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/SystemMediaSessionService.Linux.cs
+@@ -29,7 +29,7 @@
+     private const string ErrorPrefix = "org.freedesktop.DBus.Error.";
+ 
+     private readonly string _artworkCacheDirectory = System.IO.Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
++        SimpleAudio.IntegrationProfile.LocalRoot,
+         "kugou",
+         "media-session-artwork");
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/SystemMediaSessionService.Windows.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/SystemMediaSessionService.Windows.cs
+@@ -24,7 +24,7 @@
+     private const string DefaultWindowTitle = "KA Music";
+     private static readonly TimeSpan TimelineUpdateInterval = TimeSpan.FromMilliseconds(750);
+     private readonly string _artworkCacheDirectory = Path.Combine(
+-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
++        SimpleAudio.IntegrationProfile.LocalRoot,
+         "kugou",
+         "media-session-artwork");
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/WindowsAppIdentity.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Services/SystemMediaSession/WindowsAppIdentity.cs
+@@ -7,16 +7,16 @@
+ 
+ internal static class WindowsAppIdentity
+ {
+-    private const string AppUserModelId = "KugouAvaloniaPlayer";
+-    private const string ShortcutFileName = "KugouAvaloniaPlayer.lnk";
+-    private const string DisplayName = "KA Music";
++    private const string AppUserModelId = "SoulKugouPlayer";
++    private const string ShortcutFileName = "SoulKugouPlayer.lnk";
++    private const string DisplayName = "Soul × 酷狗";
+ 
+     public static void Register()
+     {
+         try
+         {
+             _ = SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
+-            EnsureStartMenuShortcut();
++            if (!SimpleAudio.IntegrationProfile.IsPortable && Environment.GetEnvironmentVariable("SOUL_KUGOU_SMOKE") != "1") EnsureStartMenuShortcut();
+         }
+         catch
+         {
+--- a/src/Apps/KugouAvaloniaPlayer/Styles/SukiMainHostCustomBackground.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Styles/SukiMainHostCustomBackground.axaml
+@@ -28,6 +28,9 @@
+                                         IsHitTestVisible="False"
+                                         IsVisible="{DynamicResource IsLight}"
+                                         Opacity="0.1" />
++
++                                <Border Background="{DynamicResource SoulThemeBackgroundBrush}"
++                                        IsHitTestVisible="False" />
+ 
+                                 <Border Background="{DynamicResource KugouCustomBackgroundBrush}"
+                                         IsHitTestVisible="False" />
+--- a/src/Apps/KugouAvaloniaPlayer/ViewModels/DailyRecommendViewModel.cs
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/DailyRecommendViewModel.cs
+@@ -40,6 +40,7 @@
+     public partial bool IsFmActive { get; set; }
+ 
+     [ObservableProperty]
++    [NotifyPropertyChangedFor(nameof(CanEditFmConfiguration))]
+     public partial bool IsFmLoading { get; set; }
+ 
+     [ObservableProperty]
+@@ -103,8 +104,9 @@
+ 
+     public PersonalFmSongPoolOption[] FmSongPoolOptions { get; } =
+     [
++        new(PersonalFmSongPoolId.Style, "根据风格"),
+         new(PersonalFmSongPoolId.Taste, "根据口味"),
+-        new(PersonalFmSongPoolId.Style, "根据风格")
++        new(PersonalFmSongPoolId.Explore, "探索")
+     ];
+ 
+     public bool CanUsePersonalFm => !string.IsNullOrWhiteSpace(_sessionManager.Session.Token) &&
+@@ -120,7 +122,12 @@
+     public bool IsFmPlaying => IsFmActive && _player.IsPlayingAudio;
+     public string FmCardTitle => PersonalFmPresentation.GetTitle(SelectedFmMode);
+     public string FmModeShortLabel => PersonalFmPresentation.GetModeLabel(SelectedFmMode);
+-    public string FmSongPoolButtonText => SelectedFmSongPoolId == PersonalFmSongPoolId.Style ? "风格" : "口味";
++    public string FmSongPoolButtonText => SelectedFmSongPoolId switch
++    {
++        PersonalFmSongPoolId.Style => "风格",
++        PersonalFmSongPoolId.Explore => "探索",
++        _ => "口味"
++    };
+     public string FmCardTagline => $"{PersonalFmPresentation.GetModeLabel(SelectedFmMode)} · {PersonalFmPresentation.GetSongPoolLabel(SelectedFmSongPoolId)}";
+ 
+     public string FmCardSubtitle
+@@ -268,9 +275,12 @@
+         if (IsFmLoading)
+             return;
+ 
+-        SelectedFmSongPoolId = SelectedFmSongPoolId == PersonalFmSongPoolId.Taste
+-            ? PersonalFmSongPoolId.Style
+-            : PersonalFmSongPoolId.Taste;
++        SelectedFmSongPoolId = SelectedFmSongPoolId switch
++        {
++            PersonalFmSongPoolId.Taste => PersonalFmSongPoolId.Style,
++            PersonalFmSongPoolId.Style => PersonalFmSongPoolId.Explore,
++            _ => PersonalFmSongPoolId.Taste
++        };
+ 
+         await LoadPersonalFmPreviewAsync(IsFmActive, true);
+     }
+--- a/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.cs
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.cs
+@@ -46,7 +46,7 @@
+     private readonly ISystemMediaSessionService _systemMediaSessionService;
+     private readonly PlaybackVisualizerService _visualizerService;
+ 
+-    private readonly DualTrackAudioPlayer _player;
++    private readonly IAudioPlayer _player;
+     private CancellationTokenSource? _queueCacheSaveCancellation;
+     private readonly SemaphoreSlim _playSongLock = new(1, 1);
+ 
+@@ -194,16 +194,17 @@
+         _systemMediaSessionService = systemMediaSessionService;
+ 
+         _player = playbackCoordinator.Player;
++        InitializeProgressSeeking();
+         _player.PlaybackEnded += OnPlaybackEnded;
+         MusicQuality = SettingsManager.Settings.MusicQuality;
+-        PlaybackSpeed = Math.Clamp(SettingsManager.Settings.PlaybackSpeed, 0.5f, 2.0f);
+-        IsSeamlessTransitionEnabled = SettingsManager.Settings.EnableSeamlessTransition;
+-        IsNowPlayingVisualizerEnabled = SettingsManager.Settings.EnableNowPlayingVisualizer;
++        PlaybackSpeed = IsSoulBackend ? 1 : Math.Clamp(SettingsManager.Settings.PlaybackSpeed, 0.5f, 2.0f);
++        IsSeamlessTransitionEnabled = !IsSoulBackend && SettingsManager.Settings.EnableSeamlessTransition;
++        IsNowPlayingVisualizerEnabled = !IsSoulBackend && SettingsManager.Settings.EnableNowPlayingVisualizer;
+         MusicVolume = Math.Clamp(SettingsManager.Settings.MusicVolume, 0f, 1f);
+         QualitySelection = MusicQuality;
+         PlaybackSpeedSelection = FormatPlaybackSpeedSelection(PlaybackSpeed);
+-        UpdateAudioEffects(SettingsManager.Settings.EQPreset, SettingsManager.Settings.EnableSurround);
+-        _audioEffectsService.Initialize(SettingsManager.Settings.EnableVolumeNormalization);
++        if (!IsSoulBackend) UpdateAudioEffects(SettingsManager.Settings.EQPreset, SettingsManager.Settings.EnableSurround);
++        _audioEffectsService.Initialize(!IsSoulBackend && SettingsManager.Settings.EnableVolumeNormalization);
+ 
+         _playbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+         _playbackTimer.Tick += OnPlaybackTimerTick;
+@@ -212,6 +213,7 @@
+         _personalFmService.StateChanged += OnPersonalFmServiceStateChanged;
+         PersonalFmStateChanged += SyncDisplayPlaybackQueue;
+         SyncDisplayPlaybackQueue();
++        InitializeSoulSignalPath();
+     }
+ 
+     public AvaloniaList<SongItem> PlaybackQueue => _queueManager.PlaybackQueue;
+@@ -225,7 +227,10 @@
+         remove => _visualizerService.Updated -= value;
+     }
+     public string[] QualityOptions { get; } = AudioQuality.Ordered.AsValueEnumerable().ToArray();
+-    public string[] PlaybackSpeedOptions { get; } = PlaybackSpeedOptionLabels;
++    public string[] PlaybackSpeedOptions => IsSoulBackend ? ["1x"] : PlaybackSpeedOptionLabels;
++    public bool IsSoulBackend => _player is SoulAudioPlayer;
++    public bool IsBassBackend => !IsSoulBackend;
++    public SoulAudioPlayer? SoulBackend => _player as SoulAudioPlayer;
+     public int DisplayPlaybackQueueCount => DisplayPlaybackQueue.Count;
+     public bool HasDisplayPlaybackQueue => DisplayPlaybackQueue.Count > 0;
+     public TimeSpan CurrentPosition => TimeSpan.FromSeconds(CurrentPositionSeconds);
+@@ -250,14 +255,19 @@
+ 
+     public void Dispose()
+     {
++        _signalPathTimer?.Stop();
+         if (Interlocked.Exchange(ref _disposeState, 1) == 1) return;
+ 
++        _progressSeek?.Dispose();
++        _seekPositionTimer?.Stop();
++        if (_seekPositionTimer != null) _seekPositionTimer.Tick -= OnSeekPositionTimerTick;
+         CancelAndDisposeLoadCancellation();
+         CancelAndDisposeDelayedVisualSwitchCancellation();
+         CancelAndDisposeTransitionCancellation();
+         CancelAndDisposeQueueCacheSaveCancellation();
+         ClearPersonalFmSession();
+-        _playSongLock.Dispose();
++        // Already-started asynchronous loads/seeks still release this managed semaphore.
++        // No AvailableWaitHandle is allocated; let GC reclaim it after those tasks finish.
+         _playbackTimer.Stop();
+         _playbackTimer.Tick -= OnPlaybackTimerTick;
+         _player.PlaybackEnded -= OnPlaybackEnded;
+--- a/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.Queue.cs
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.Queue.cs
+@@ -304,6 +304,7 @@
+ 
+     private void StopAndReset()
+     {
++        ResetProgressSeeking();
+         CancelAndDisposeDelayedVisualSwitchCancellation();
+         ResetTransitionPipeline(true);
+         _playbackTimer.Stop();
+@@ -313,7 +314,7 @@
+         CurrentLyricLine = null;
+         CurrentLyricIndex = -1;
+         NextLyricLine = null;
+-        CurrentPositionSeconds = 0;
++        SetDisplayedPlaybackPosition(0);
+         _lyricsService.Clear();
+         Interlocked.Increment(ref _lyricsLoadVersion);
+         CompleteNowPlayingLyricsTransition();
+@@ -347,7 +348,7 @@
+                 DisplayedPlayingSong = currentSong;
+                 IsLiked = _favoriteService.IsLiked(currentSong.Hash);
+                 TotalDurationSeconds = currentSong.DurationSeconds;
+-                CurrentPositionSeconds = 0;
++                SetDisplayedPlaybackPosition(0);
+                 IsPlayingAudio = false;
+                 SyncDisplayPlaybackQueue();
+             }
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.Seek.cs
+@@ -0,0 +1,110 @@
++using System;
++using System.Threading;
++using System.Threading.Tasks;
++using Avalonia.Threading;
++using KugouAvaloniaPlayer.Services;
++using Microsoft.Extensions.Logging;
++using SukiUI.Toasts;
++
++namespace KugouAvaloniaPlayer.ViewModels;
++
++public partial class PlayerViewModel
++{
++    private PlaybackSeekController? _progressSeek;
++    private DispatcherTimer? _seekPositionTimer;
++    private bool _settingDisplayedPosition;
++    public PlaybackSeekController? ProgressSeek => _progressSeek;
++
++    private void InitializeProgressSeeking()
++    {
++        // The ordinary playback timer stops on Pause. Pending seeks must still
++        // poll/confirm while paused instead of leaving the buffering flag stuck forever.
++        _seekPositionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
++        _seekPositionTimer.Tick += OnSeekPositionTimerTick;
++        var controller = new PlaybackSeekController(SeekBackendAsync, action =>
++        {
++            if (Dispatcher.UIThread.CheckAccess()) action();
++            else Dispatcher.UIThread.Post(action);
++        });
++        _progressSeek = controller;
++        controller.Changed += () =>
++        {
++            if (Volatile.Read(ref _disposeState) != 0) return;
++            IsDraggingProgress = controller.IsDragging;
++            IsBuffering = controller.IsPending || _player.IsStalled;
++            SetDisplayedPlaybackPosition(controller.Position);
++            if (controller.IsDragging || controller.IsPending)
++                SyncCurrentLyricFromPosition(controller.Position * 1000);
++            if (controller.IsPending) _seekPositionTimer.Start();
++            else _seekPositionTimer.Stop();
++        };
++        controller.Failed += detail =>
++        {
++            _logger.LogWarning("播放跳转失败：{Detail}", detail);
++            _toastManager.CreateToast().WithTitle("跳转失败").WithContent(detail)
++                .Dismiss().After(TimeSpan.FromSeconds(4)).Queue();
++        };
++    }
++
++    private void OnSeekPositionTimerTick(object? sender, EventArgs e)
++    {
++        if (Volatile.Read(ref _disposeState) != 0 || _progressSeek?.IsPending != true)
++        {
++            _seekPositionTimer?.Stop();
++            return;
++        }
++        // While playing, the existing timer already performs this poll.
++        if (_playbackTimer.IsEnabled) return;
++        _progressSeek.UpdatePlaybackPosition(_player.GetPosition().TotalSeconds, _player.IsPlaying);
++        IsBuffering = _progressSeek.IsPending || _player.IsStalled;
++    }
++
++    private async Task<string?> SeekBackendAsync(double target, CancellationToken cancellationToken)
++    {
++        var trackVersion = Volatile.Read(ref _playRequestVersion);
++        await _playSongLock.WaitAsync(cancellationToken).ConfigureAwait(false);
++        try
++        {
++            cancellationToken.ThrowIfCancellationRequested();
++            if (Volatile.Read(ref _disposeState) != 0) return "播放器已关闭。";
++            if (trackVersion != Volatile.Read(ref _playRequestVersion))
++                return "歌曲已切换，本次跳转已取消。";
++            if (_player.ActiveSource == null) return "请先加载歌曲。";
++            // Preserve the original BASS crossfade reset, but keep UI-owned state on UI.
++            if (_player.IsCrossfading)
++            {
++                _player.AbortCrossfade();
++                await Dispatcher.UIThread.InvokeAsync(() =>
++                {
++                    cancellationToken.ThrowIfCancellationRequested();
++                    if (Volatile.Read(ref _disposeState) == 0) ResetTransitionPipeline(false);
++                });
++            }
++            cancellationToken.ThrowIfCancellationRequested();
++            // This synchronous decoder/IPC call is on the single seek worker, never UI.
++            _player.SetPosition(TimeSpan.FromSeconds(target));
++            return _player.LastErrorDetail;
++        }
++        finally { _playSongLock.Release(); }
++    }
++
++    private void SetDisplayedPlaybackPosition(double seconds)
++    {
++        _settingDisplayedPosition = true;
++        try { CurrentPositionSeconds = seconds; }
++        finally { _settingDisplayedPosition = false; }
++    }
++
++    private void ResetProgressSeeking(double position = 0)
++    {
++        _progressSeek?.Reset(position, TotalDurationSeconds);
++        SetDisplayedPlaybackPosition(position);
++    }
++
++    private void RequestPlaybackSeek(double target)
++    {
++        _progressSeek?.SetDuration(TotalDurationSeconds);
++        _progressSeek?.RequestSeek(target);
++        SyncCurrentLyricFromPosition(target * 1000);
++    }
++}
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.SignalPath.cs
+@@ -0,0 +1,98 @@
++using System;
++using System.Text.Json;
++using System.Threading.Tasks;
++using Avalonia.Threading;
++using CommunityToolkit.Mvvm.Input;
++using KugouAvaloniaPlayer.Services;
++
++namespace KugouAvaloniaPlayer.ViewModels;
++
++public partial class PlayerViewModel
++{
++    private DispatcherTimer? _signalPathTimer;
++    private string _signalStatus = "音频链路 · 未开始播放";
++    private string _sourceSignal = "—";
++    private string _streamSignal = "—";
++    private string _outputSignal = "—";
++    private string _resamplerSignal = "—";
++    private string _outputDeviceSignal = "";
++    private bool _exclusiveSwitchBusy;
++    public string SignalStatus { get => _signalStatus; private set => SetProperty(ref _signalStatus,value); }
++    public string SourceSignal { get => _sourceSignal; private set => SetProperty(ref _sourceSignal,value); }
++    public string StreamSignal { get => _streamSignal; private set => SetProperty(ref _streamSignal,value); }
++    public string OutputSignal { get => _outputSignal; private set => SetProperty(ref _outputSignal,value); }
++    public string ResamplerSignal { get => _resamplerSignal; private set => SetProperty(ref _resamplerSignal,value); }
++    public string OutputDeviceSignal { get => _outputDeviceSignal; private set => SetProperty(ref _outputDeviceSignal,value); }
++    public bool SoulExclusivePreference => SettingsManager.Settings.SoulExclusive;
++    public bool CanToggleSoulExclusive => IsSoulBackend && !_exclusiveSwitchBusy;
++    public string ExclusiveButtonText => _exclusiveSwitchBusy ? "切换中…" : SoulExclusivePreference ? "独占：开" : "独占：关";
++
++    private void InitializeSoulSignalPath()
++    {
++        _signalPathTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(250) };
++        _signalPathTimer.Tick += (_,_) => RefreshSoulSignalPath();
++        _signalPathTimer.Start();
++        RefreshSoulSignalPath();
++    }
++    [RelayCommand(CanExecute=nameof(CanToggleSoulExclusive))]
++    private Task ToggleSoulExclusiveAsync() => SetSoulExclusivePreferenceAsync(!SoulExclusivePreference);
++
++    public async Task SetSoulExclusivePreferenceAsync(bool enabled)
++    {
++        if(_exclusiveSwitchBusy)return;
++        if(SoulBackend is not { } backend)
++        {
++            SettingsManager.Settings.SoulExclusive=enabled;SettingsManager.Save();NotifyExclusivePreference();return;
++        }
++        _exclusiveSwitchBusy=true;NotifyExclusivePreference();
++        try
++        {
++            var success=await Task.Run(()=>backend.SetExclusive(enabled));
++            if(success){SettingsManager.Settings.SoulExclusive=enabled;SettingsManager.Save();}
++            else SignalStatus=backend.LastErrorDetail??"独占切换失败，已保留原设置。";
++        }
++        finally {_exclusiveSwitchBusy=false;NotifyExclusivePreference();RefreshSoulSignalPath();}
++    }
++    private void NotifyExclusivePreference()
++    {
++        OnPropertyChanged(nameof(SoulExclusivePreference));OnPropertyChanged(nameof(ExclusiveButtonText));
++        OnPropertyChanged(nameof(CanToggleSoulExclusive));ToggleSoulExclusiveCommand.NotifyCanExecuteChanged();
++    }
++    private static string StringValue(JsonElement value,string key,string fallback="—") => value.TryGetProperty(key,out var p)&&p.ValueKind==JsonValueKind.String?p.GetString()??fallback:fallback;
++    private static int IntValue(JsonElement value,string key) => value.TryGetProperty(key,out var p)&&p.ValueKind==JsonValueKind.Number&&p.TryGetInt32(out var n)?n:0;
++    private static bool Flag(JsonElement value,string key) => value.TryGetProperty(key,out var p)&&p.ValueKind==JsonValueKind.True;
++    private static string FormatSignal(JsonElement value,string format)
++    {
++        var rate=IntValue(value,"sampleRate");var bits=IntValue(value,"bitsPerSample");var channels=IntValue(value,"channels");
++        return $"{format} {(rate>0?$"{rate/1000.0:0.###}kHz":"—")} {(channels>0?$"{channels}ch":"—")} {(bits>0?(Flag(value,"float")?$"F{bits}":$"{bits}bit"):"—")}";
++    }
++    private void RefreshSoulSignalPath()
++    {
++        if(SoulBackend is not { } backend){SignalStatus="BASS 原生播放 · Soul 链路未启用";return;}
++        if(backend.GetOutputStatus() is not { } snapshot){SignalStatus=backend.LastErrorDetail??"Soul 音频链路 · 待播放";return;}
++        if(snapshot.TryGetProperty("exclusive",out var ex))
++        {
++            var mode=Flag(ex,"active")?"独占输出":Flag(ex,"released")?"独占已启用 · 设备已释放":Flag(ex,"fallback")?"独占不可用 · 共享回退":"共享输出";
++            var state=StringValue(snapshot,"state");state=state switch{"playing"=>"播放中","paused"=>"已暂停","stopped"=>"已停止","loading"=>"缓冲中",_=>state};
++            SignalStatus=$"{state} · {mode}";
++        }
++        if(backend.LastErrorDetail is { } error)SignalStatus=error;
++        SourceSignal=StreamSignal=OutputSignal=ResamplerSignal="—";OutputDeviceSignal="";
++        if(!snapshot.TryGetProperty("signal_path",out var path))return;
++        if(path.TryGetProperty("source",out var source)&&source.ValueKind==JsonValueKind.Object)
++            SourceSignal=FormatSignal(source,StringValue(source,"format"));
++        if(path.TryGetProperty("stream",out var stream)&&stream.ValueKind==JsonValueKind.Object)
++        {
++            var resampled=Flag(stream,"resampled");StreamSignal=FormatSignal(stream,resampled?"SRC·PCM":"PCM");
++            ResamplerSignal=resampled?$"{StringValue(stream,"resampler")} · {StringValue(stream,"resamplerQuality")}":"旁路 · 未重采样";
++        }
++        if(path.TryGetProperty("output",out var output)&&output.ValueKind==JsonValueKind.Object)
++        {
++            OutputSignal=FormatSignal(output,"PCM");
++            var frames=IntValue(output,"bufferFrames");var rate=IntValue(output,"sampleRate");
++            var actual=frames>0&&rate>0?$" · 实际设备缓冲 {frames*1000.0/rate:0.###}ms ({frames}帧)":"";
++            OutputDeviceSignal=$"{StringValue(output,"api")} · {StringValue(output,"deviceName")} · 容器 {IntValue(output,"containerBits")}bit{actual}";
++            SignalStatus=$"{StringValue(output,"api")} · {SignalStatus}";
++        }
++    }
++}
+--- a/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.State.cs
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.State.cs
+@@ -15,13 +15,14 @@
+ {
+     private void OnPlaybackTimerTick(object? sender, EventArgs e)
+     {
+-        if (_player.IsStopped || IsDraggingProgress)
+-            return;
+-
+-        IsBuffering = _player.IsStalled;
+-
++        if (_player.IsStopped && _progressSeek?.IsPending != true) return;
+         var pos = _player.GetPosition();
+-        CurrentPositionSeconds = pos.TotalSeconds;
++        _progressSeek?.SetDuration(TotalDurationSeconds);
++        _progressSeek?.UpdatePlaybackPosition(pos.TotalSeconds, _player.IsPlaying);
++        IsBuffering = (_progressSeek?.IsPending ?? false) || _player.IsStalled;
++        if (_player.IsStopped || IsDraggingProgress || (_progressSeek?.IsPending ?? false))
++            return;
++        SetDisplayedPlaybackPosition(pos.TotalSeconds);
+ 
+         // The FFT snapshot is only consumed by the visualizer and by transition
+         // telemetry inside the analysis window; skip the BASS FFT otherwise.
+@@ -69,17 +70,8 @@
+     {
+         _systemMediaSessionService.UpdateTimeline(value, TotalDurationSeconds);
+ 
+-        if (Math.Abs(value - _player.GetPosition().TotalSeconds) < 0.5)
+-            return;
+-
+-        if (_player.IsCrossfading)
+-        {
+-            _player.AbortCrossfade();
+-            ResetTransitionPipeline(false);
+-        }
+-
+-        _player.SetPosition(TimeSpan.FromSeconds(value));
+-        SyncCurrentLyricFromPosition(value * 1000);
++        if (_settingDisplayedPosition || _progressSeek == null) return;
++        RequestPlaybackSeek(value);
+     }
+ 
+     [RelayCommand]
+@@ -90,7 +82,7 @@
+             ? TotalDurationSeconds
+             : Math.Max(0, targetSeconds);
+ 
+-        CurrentPositionSeconds = Math.Clamp(targetSeconds, 0, maxSeconds);
++        RequestPlaybackSeek(Math.Clamp(targetSeconds, 0, maxSeconds));
+     }
+ 
+     partial void OnMusicVolumeChanged(float value)
+@@ -126,6 +118,7 @@
+ 
+     partial void OnTotalDurationSecondsChanged(double value)
+     {
++        _progressSeek?.SetDuration(value);
+         _systemMediaSessionService.UpdateTimeline(CurrentPositionSeconds, value);
+     }
+ 
+@@ -252,6 +245,7 @@
+ 
+     public void SetSeamlessTransitionEnabled(bool enabled)
+     {
++        enabled = enabled && !IsSoulBackend;
+         if (IsSeamlessTransitionEnabled == enabled)
+             return;
+ 
+@@ -265,6 +259,7 @@
+ 
+     public void SetNowPlayingVisualizerEnabled(bool enabled)
+     {
++        enabled = enabled && !IsSoulBackend;
+         if (IsNowPlayingVisualizerEnabled == enabled)
+             return;
+ 
+@@ -275,6 +270,7 @@
+ 
+     public void SetVolumeNormalizationEnabled(bool enabled)
+     {
++        enabled = enabled && !IsSoulBackend;
+         if (enabled)
+             _ = _audioEffectsService.SetVolumeNormalizationEnabledAsync(CurrentPlayingSong);
+         else
+@@ -342,6 +338,7 @@
+ 
+             var wasPlaying = _player.IsPlaying;
+             var resumePosition = CurrentPositionSeconds;
++            ResetProgressSeeking(resumePosition);
+ 
+             CancelAndDisposeLoadCancellation();
+             ResetTransitionPipeline(true);
+@@ -379,8 +376,11 @@
+                 currentSong.DurationSeconds > 0 ? currentSong.DurationSeconds : _player.GetDuration().TotalSeconds;
+ 
+             var safePosition = Math.Clamp(resumePosition, 0, Math.Max(TotalDurationSeconds - 0.25, 0));
++            // Preserve quality-switch ordering: restore position before starting the new output.
++            // Interactive seeks use the separate background controller; this source replacement
++            // already owns _playSongLock and must not queue a seek behind its own semaphore.
+             _player.SetPosition(TimeSpan.FromSeconds(safePosition));
+-            CurrentPositionSeconds = safePosition;
++            ResetProgressSeeking(safePosition);
+ 
+             SyncCurrentLyricFromPosition(safePosition * 1000, preserveExistingText: true);
+ 
+--- a/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.Transition.cs
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/PlayerViewModel.Transition.cs
+@@ -270,7 +270,7 @@
+         CurrentPlayingSong.IsPlaying = true;
+         IsLiked = _favoriteService.IsLiked(CurrentPlayingSong.Hash);
+         ClearLyricsForPendingSongSwitch();
+-        CurrentPositionSeconds = 0;
++        ResetProgressSeeking();
+         TotalDurationSeconds = CurrentPlayingSong.DurationSeconds > 0
+             ? CurrentPlayingSong.DurationSeconds
+             : _player.GetDuration().TotalSeconds;
+--- a/src/Apps/KugouAvaloniaPlayer/ViewModels/SettingViewModel.cs
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/SettingViewModel.cs
+@@ -202,6 +202,8 @@
+         _taskbarLyricsService = taskbarLyricsService;
+ 
+         Player = player;
++        InitializeSoulDevices();
++        Player.PropertyChanged += (_, args) => { if(args.PropertyName == nameof(PlayerViewModel.SoulExclusivePreference)) OnPropertyChanged(nameof(SoulExclusive)); };
+         EQPresetOptions = ["原声", "流行", "摇滚", "爵士", "古典", "嘻哈", "布鲁斯", "电子音乐", "金属", "自定义"];
+         LyricFontFamilyOptions = AppFontService.LoadSystemFontFamilies();
+         AppFontFamilyOptions = [AppFontService.SystemDefaultOption, .. LyricFontFamilyOptions];
+@@ -223,10 +225,10 @@
+             var preset = SettingsManager.Settings.EQPreset;
+             SelectedEQPreset = Array.Exists(EQPresetOptions, x => x == preset) ? preset : "原声";
+ 
+-            EnableSurround = SettingsManager.Settings.EnableSurround;
+-            EnableVolumeNormalization = SettingsManager.Settings.EnableVolumeNormalization;
+-            EnableSeamlessTransition = SettingsManager.Settings.EnableSeamlessTransition;
+-            EnableNowPlayingVisualizer = SettingsManager.Settings.EnableNowPlayingVisualizer;
++            EnableSurround = Player.IsBassBackend && SettingsManager.Settings.EnableSurround;
++            EnableVolumeNormalization = Player.IsBassBackend && SettingsManager.Settings.EnableVolumeNormalization;
++            EnableSeamlessTransition = Player.IsBassBackend && SettingsManager.Settings.EnableSeamlessTransition;
++            EnableNowPlayingVisualizer = Player.IsBassBackend && SettingsManager.Settings.EnableNowPlayingVisualizer;
+             UseLightweightNowPlayingLyricScroll = SettingsManager.Settings.UseLightweightNowPlayingLyricScroll;
+             RefreshOutputDeviceOptions(SettingsManager.Settings.AudioOutputDeviceId);
+             DesktopLyricDoubleLineEnabled = SettingsManager.Settings.DesktopLyricDoubleLineEnabled;
+@@ -379,13 +381,28 @@
+             ? "未选择图片"
+             : CustomBackgroundImagePath;
+ 
++    public bool IsSilverMintTheme
++    {
++        get => SettingsManager.Settings.AppTheme == AppSettings.ThemeSilverMint;
++        set
++        {
++            if (value == IsSilverMintTheme) return;
++            SettingsManager.Settings.AppTheme = value ? AppSettings.ThemeSilverMint : AppSettings.ThemeLight;
++            SilverMintThemeService.Apply(SettingsManager.Settings.AppTheme);
++            SettingsManager.Save();
++            OnPropertyChanged();
++            OnPropertyChanged(nameof(IsDarkMode));
++        }
++    }
++
+     public bool IsDarkMode
+     {
+         get => SukiTheme.GetInstance().ActiveBaseTheme == ThemeVariant.Dark;
+         set
+         {
+-            SukiTheme.GetInstance().ChangeBaseTheme(value ? ThemeVariant.Dark : ThemeVariant.Light);
+             SettingsManager.Settings.AppTheme = value ? AppSettings.ThemeDark : AppSettings.ThemeLight;
++            SilverMintThemeService.Apply(SettingsManager.Settings.AppTheme);
++            OnPropertyChanged(nameof(IsSilverMintTheme));
+             SettingsManager.Save();
+             OnPropertyChanged();
+         }
+@@ -462,7 +479,7 @@
+     private void OpenLogFolder()
+     {
+         var logDirectory = Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
++            SimpleAudio.IntegrationProfile.RoamingRoot,
+             "kugou",
+             "logs");
+ 
+@@ -1106,10 +1123,10 @@
+             SelectedEQPreset = Array.Exists(EQPresetOptions, x => x == SettingsManager.Settings.EQPreset)
+                 ? SettingsManager.Settings.EQPreset
+                 : "原声";
+-            EnableSurround = SettingsManager.Settings.EnableSurround;
+-            EnableVolumeNormalization = SettingsManager.Settings.EnableVolumeNormalization;
+-            EnableSeamlessTransition = SettingsManager.Settings.EnableSeamlessTransition;
+-            EnableNowPlayingVisualizer = SettingsManager.Settings.EnableNowPlayingVisualizer;
++            EnableSurround = Player.IsBassBackend && SettingsManager.Settings.EnableSurround;
++            EnableVolumeNormalization = Player.IsBassBackend && SettingsManager.Settings.EnableVolumeNormalization;
++            EnableSeamlessTransition = Player.IsBassBackend && SettingsManager.Settings.EnableSeamlessTransition;
++            EnableNowPlayingVisualizer = Player.IsBassBackend && SettingsManager.Settings.EnableNowPlayingVisualizer;
+             UseLightweightNowPlayingLyricScroll = SettingsManager.Settings.UseLightweightNowPlayingLyricScroll;
+             RefreshOutputDeviceOptions(SettingsManager.Settings.AudioOutputDeviceId);
+             DesktopLyricDoubleLineEnabled = SettingsManager.Settings.DesktopLyricDoubleLineEnabled;
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/SettingViewModel.Soul.cs
+@@ -0,0 +1,103 @@
++using System;
++using System.Collections.ObjectModel;
++using System.Threading.Tasks;
++using CommunityToolkit.Mvvm.ComponentModel;
++using CommunityToolkit.Mvvm.Input;
++using KugouAvaloniaPlayer.Services;
++
++namespace KugouAvaloniaPlayer.ViewModels;
++
++public partial class SettingViewModel
++{
++    public bool UseSoulPlayback
++    {
++        get => SettingsManager.Settings.UseSoulPlayback;
++        set { SettingsManager.Settings.UseSoulPlayback=value;SettingsManager.Save();OnPropertyChanged(); }
++    }
++    public bool SoulExclusive
++    {
++        get => SettingsManager.Settings.SoulExclusive;
++        set { _ = Player.SetSoulExclusivePreferenceAsync(value);OnPropertyChanged(); }
++    }
++    private readonly System.Threading.SemaphoreSlim _bufferSettingsGate = new(1,1);
++    public int[] SoulDeviceBufferOptions { get; } = [0,3,5,10,20,50,100,200,500,1000];
++    public int[] SoulReadAheadOptions { get; } = [500,1000,2000,3000,5000,10000];
++    public int SoulDeviceBufferMs
++    {
++        get => SettingsManager.Settings.SoulDeviceBufferMs ?? 0;
++        set {
++            if(value==SoulDeviceBufferMs)return;
++            SettingsManager.Settings.SoulDeviceBufferMs=value==0?null:value;
++            SettingsManager.Save();OnPropertyChanged();_ = ApplySoulBuffersAsync();
++        }
++    }
++    public int SoulReadAheadMs
++    {
++        get => SettingsManager.Settings.SoulReadAheadMs;
++        set {
++            if(value==SoulReadAheadMs)return;
++            SettingsManager.Settings.SoulReadAheadMs=value;
++            SettingsManager.Save();OnPropertyChanged();_ = ApplySoulBuffersAsync();
++        }
++    }
++    private async Task ApplySoulBuffersAsync()
++    {
++        if(Player.SoulBackend is not {} backend)return;
++        await _bufferSettingsGate.WaitAsync();
++        try {
++            var device=SettingsManager.Settings.SoulDeviceBufferMs;
++            var ahead=SettingsManager.Settings.SoulReadAheadMs;
++            var ok=await Task.Run(()=>backend.SetBuffers(device,ahead));
++            SoulOutputStatus=ok?"缓冲偏好已保存。设备缓冲由驱动协商；预读大小在新加载的音源上生效。":backend.LastErrorDetail??"缓冲设置应用失败";
++        }
++        catch(Exception ex){SoulOutputStatus=ex.Message;}
++        finally{_bufferSettingsGate.Release();}
++    }
++    public int[] SoulRateOptions { get; } = [0,44100,48000,88200,96000,176400,192000,352800,384000];
++    public string[] SoulResamplerOptions { get; } = ["auto","soxr","r8brain","rubato"];
++    public string[] SoulQualityOptions { get; } = ["fast","balanced","high","maximum"];
++    public string[] SoulPhaseOptions { get; } = ["linear","intermediate","minimum"];
++    public int SoulSampleRate
++    {
++        get => SettingsManager.Settings.SoulSampleRate;
++        set { SettingsManager.Settings.SoulSampleRate=value;SettingsManager.Save();OnPropertyChanged(); }
++    }
++    public string SoulResampler
++    {
++        get => SettingsManager.Settings.SoulResampler;
++        set { SettingsManager.Settings.SoulResampler=value;SettingsManager.Save();OnPropertyChanged(); }
++    }
++    public string SoulQuality
++    {
++        get => SettingsManager.Settings.SoulResamplingQuality;
++        set { SettingsManager.Settings.SoulResamplingQuality=value;SettingsManager.Save();OnPropertyChanged(); }
++    }
++    public string SoulPhase
++    {
++        get => SettingsManager.Settings.SoulPhase;
++        set { SettingsManager.Settings.SoulPhase=value;SettingsManager.Save();OnPropertyChanged(); }
++    }
++    [ObservableProperty] private string _soulOutputStatus = "选择后端后需要重启。输出参数可在 Soul 后端运行时应用。";
++
++    [RelayCommand]
++    private async Task ApplySoulOutputAsync()
++    {
++        if(Player.SoulBackend is not { } backend) { SoulOutputStatus="当前正在使用 BASS；启用 Soul 后请重启应用。";return; }
++        var exclusive=SoulExclusive;var rate=SoulSampleRate;var resampler=SoulResampler;var quality=SoulQuality;var phase=SoulPhase;
++        SoulOutputStatus="正在应用输出设置…";
++        var success=await Task.Run(()=>backend.Configure(exclusive,rate,resampler,quality,phase));
++        SoulOutputStatus=success ? "已应用。重采样与相位在下一次加载音源时生效；同采样率旁路不进行重采样。" : backend.LastErrorDetail??"应用失败";
++    }
++    [RelayCommand]
++    private async Task RefreshSoulStatusAsync()
++    {
++        var backend=Player.SoulBackend;
++        if(backend == null || await Task.Run(backend.GetOutputStatus) is not { } snapshot){SoulOutputStatus="Soul 引擎尚未启动。";return;}
++        if(backend.LastErrorDetail is { } error){SoulOutputStatus=error;return;}
++        if(!snapshot.TryGetProperty("exclusive",out var exclusive))return;
++        var mode=exclusive.GetProperty("active").GetBoolean()?"独占输出中":exclusive.GetProperty("released").GetBoolean()?"独占已启用，设备已释放":exclusive.GetProperty("fallback").GetBoolean()?"独占不可用，已回退共享":"共享输出";
++        SoulOutputStatus=$"{mode} · {snapshot.GetProperty("state").GetString()}";
++        if(snapshot.TryGetProperty("signal_path",out var signal) && signal.TryGetProperty("output",out var output) && output.ValueKind==System.Text.Json.JsonValueKind.Object)
++            SoulOutputStatus+=$" · {output.GetProperty("sampleRate").GetInt32()} Hz · {output.GetProperty("deviceName").GetString()}";
++    }
++}
+--- /dev/null
++++ b/src/Apps/KugouAvaloniaPlayer/ViewModels/SettingViewModel.SoulDevices.cs
+@@ -0,0 +1,113 @@
++using System;
++using System.Collections.Generic;
++using System.Collections.ObjectModel;
++using System.Linq;
++using Avalonia.Threading;
++using CommunityToolkit.Mvvm.ComponentModel;
++using CommunityToolkit.Mvvm.Input;
++using KugouAvaloniaPlayer.Services;
++using SimpleAudio;
++
++namespace KugouAvaloniaPlayer.ViewModels;
++
++public sealed record SoulDeviceOption(string? Id, string Name, bool IsAvailable = true)
++{
++    public override string ToString() => IsAvailable ? Name : $"{Name}（未连接）";
++}
++
++public partial class SettingViewModel
++{
++    private readonly Dictionary<string, string> _knownSoulDevices = new(StringComparer.Ordinal);
++    public ObservableCollection<SoulDeviceOption> SoulDevices { get; } = [];
++    public ObservableCollection<SoulDeviceOption> SoulDevicePriorities { get; } = [];
++    [ObservableProperty] private SoulDeviceOption? _selectedSoulDevice;
++    [ObservableProperty] private SoulDeviceOption? _selectedSoulPriority;
++    [ObservableProperty] private string _soulDeviceRoutingStatus = "设备自动切换仅适用于 Windows Soul 后端。";
++    public bool SoulAutoSwitchDevices
++    {
++        get => SettingsManager.Settings.SoulAutoSwitchDevices ?? string.IsNullOrEmpty(SettingsManager.Settings.SoulDeviceName);
++        set
++        {
++            if(value==SoulAutoSwitchDevices)return;
++            SettingsManager.Settings.SoulAutoSwitchDevices=value;SettingsManager.Save();
++            OnPropertyChanged();OnPropertyChanged(nameof(CanSelectSoulDevice));
++            ConfigureSoulDeviceRouting();
++        }
++    }
++    public bool CanSelectSoulDevice => !SoulAutoSwitchDevices;
++    private void InitializeSoulDevices()
++    {
++        foreach(var pair in SettingsManager.Settings.SoulDevicePriorityNames??[])_knownSoulDevices[pair.Key]=pair.Value;
++        if(Player.SoulBackend?.DeviceRouting is {} routing)
++            routing.Changed+=()=>Dispatcher.UIThread.Post(UpdateSoulDeviceLists);
++        UpdateSoulDeviceLists();
++    }
++    private void ConfigureSoulDeviceRouting()
++    {
++        var settings=SettingsManager.Settings;
++        Player.SoulBackend?.DeviceRouting?.Configure(SoulAutoSwitchDevices,
++            settings.SoulDevicePriorityIds??[],settings.SoulManualDeviceId,settings.SoulDeviceName);
++        UpdateSoulDeviceLists();
++    }
++    private void UpdateSoulDeviceLists()
++    {
++        var settings=SettingsManager.Settings;
++        var routing=Player.SoulBackend?.DeviceRouting;
++        var devices=routing?.Devices??Array.Empty<OutputDeviceDescriptor>();
++        foreach(var device in devices)_knownSoulDevices[device.Id]=device.Name;
++        var priority=(settings.SoulDevicePriorityIds??[]).Distinct(StringComparer.Ordinal).ToList();
++        var ordered=priority.Select(id=>devices.FirstOrDefault(d=>d.Id==id)
++            ??new OutputDeviceDescriptor(id,_knownSoulDevices.GetValueOrDefault(id,$"已保存设备 {id}"),OutputDeviceKind.Other,false))
++            .Concat(devices.Where(d=>!priority.Contains(d.Id)).OrderBy(d=>d.Kind).ThenBy(d=>d.Name,StringComparer.Ordinal))
++            .Select(d=>new SoulDeviceOption(d.Id,d.Name,d.IsAvailable)).ToArray();
++        var savedId=settings.SoulManualDeviceId??OutputDevicePriority.FindLegacyDevice(devices,settings.SoulDeviceName)?.Id
++            ?? (string.IsNullOrEmpty(settings.SoulDeviceName)?null:"legacy:"+settings.SoulDeviceName);
++        var selectedId=SelectedSoulDevice?.Id??savedId;
++        var selectedPriorityId=SelectedSoulPriority?.Id;
++        var options=new List<SoulDeviceOption>{new(null,"系统默认设备")};
++        options.AddRange(ordered.Where(d=>d.IsAvailable));
++        if(savedId!=null && !options.Any(d=>d.Id==savedId))
++            options.Add(new(savedId,settings.SoulDeviceName??_knownSoulDevices.GetValueOrDefault(savedId,savedId),false));
++        // Do not reset selection/focus every fallback scan when the list is unchanged.
++        if(!SoulDevices.SequenceEqual(options))
++        {
++            SoulDevices.Clear();foreach(var option in options)SoulDevices.Add(option);
++            SelectedSoulDevice=SoulDevices.FirstOrDefault(d=>d.Id==selectedId)??SoulDevices[0];
++        }
++        if(!SoulDevicePriorities.SequenceEqual(ordered))
++        {
++            SoulDevicePriorities.Clear();foreach(var option in ordered)SoulDevicePriorities.Add(option);
++            SelectedSoulPriority=SoulDevicePriorities.FirstOrDefault(d=>d.Id==selectedPriorityId)??SoulDevicePriorities.FirstOrDefault();
++        }
++        SoulDeviceRoutingStatus=routing?.Status??"设备自动切换仅适用于 Windows Soul 后端。";
++    }
++    [RelayCommand]
++    private void RefreshSoulDevices() => Player.SoulBackend?.DeviceRouting?.RequestRefresh();
++    [RelayCommand]
++    private void SwitchSoulDevice()
++    {
++        if(SoulAutoSwitchDevices || SelectedSoulDevice is not {IsAvailable:true} device)return;
++        var settings=SettingsManager.Settings;
++        settings.SoulManualDeviceId=device.Id;
++        settings.SoulDeviceName=device.Id==null?null:device.Name;
++        // Explicit manual mode also persists when the user selects system default.
++        settings.SoulAutoSwitchDevices=false;SettingsManager.Save();ConfigureSoulDeviceRouting();
++    }
++    [RelayCommand] private void MoveSoulPriorityUp() => MoveSoulPriority(-1);
++    [RelayCommand] private void MoveSoulPriorityDown() => MoveSoulPriority(1);
++    private void MoveSoulPriority(int direction)
++    {
++        if(SelectedSoulPriority is not {} selected)return;
++        var index=SoulDevicePriorities.IndexOf(selected);var next=index+direction;
++        if(index<0 || next<0 || next>=SoulDevicePriorities.Count)return;
++        SoulDevicePriorities.Move(index,next);SelectedSoulPriority=selected;
++        SettingsManager.Settings.SoulDevicePriorityIds=SoulDevicePriorities.Select(d=>d.Id!).ToList();
++        SettingsManager.Settings.SoulDevicePriorityNames=SoulDevicePriorities.ToDictionary(d=>d.Id!,d=>d.Name);
++        SettingsManager.Save();ConfigureSoulDeviceRouting();
++    }
++    [RelayCommand]
++    private void ResetSoulPriorities()
++    {
++        SettingsManager.Settings.SoulDevicePriorityIds=[];SettingsManager.Save();ConfigureSoulDeviceRouting();
++    }
++}
+--- a/src/Apps/KugouAvaloniaPlayer/Views/DailyRecommendView.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Views/DailyRecommendView.axaml
+@@ -1,6 +1,7 @@
+ <UserControl xmlns="https://github.com/avaloniaui"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:vm="using:KugouAvaloniaPlayer.ViewModels"
++             xmlns:models="using:KugouAvaloniaPlayer.Models"
+              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+              xmlns:localControls="using:KugouAvaloniaPlayer.Controls"
+@@ -76,20 +77,6 @@
+         </Style>
+         <Style Selector="Button.fm-glass-icon:pointerover">
+             <Setter Property="Background" Value="{DynamicResource DailyHeroActionHoverBrush}" />
+-        </Style>
+-        <Style Selector="Button.fm-pool-toggle">
+-            <Setter Property="Background" Value="#20FFFFFF" />
+-            <Setter Property="BorderBrush" Value="#36FFFFFF" />
+-            <Setter Property="BorderThickness" Value="1" />
+-            <Setter Property="CornerRadius" Value="999" />
+-            <Setter Property="Padding" Value="9,4" />
+-            <Setter Property="Foreground" Value="White" />
+-            <Setter Property="FontSize" Value="12" />
+-            <Setter Property="FontWeight" Value="Bold" />
+-            <Setter Property="Cursor" Value="Hand" />
+-        </Style>
+-        <Style Selector="Button.fm-pool-toggle:pointerover">
+-            <Setter Property="Background" Value="#34FFFFFF" />
+         </Style>
+         <Style Selector="Button.fm-play-fab">
+             <Setter Property="Width" Value="38" />
+@@ -152,8 +139,8 @@
+                     </Grid>
+                 </Border>
+ 
+-                <Grid ColumnDefinitions="*,392"
+-                      ColumnSpacing="24"
++                <Grid ColumnDefinitions="*,440"
++                      ColumnSpacing="12"
+                       Margin="30,20,28,18">
+                     <StackPanel Grid.Column="0"
+                                 VerticalAlignment="Center"
+@@ -179,9 +166,48 @@
+                     </StackPanel>
+ 
+                     <Border Grid.Column="1"
++                            x:Name="PersonalFmPanel"
+                             Classes="daily-fm-panel"
+                             VerticalAlignment="Stretch">
+-                        <Grid RowDefinitions="*,Auto">
++                        <Grid ColumnDefinitions="32,*" ColumnSpacing="16">
++                            <Border Grid.Column="0"
++                                    x:Name="FmStrategyTrack"
++                                    Height="116"
++                                    CornerRadius="999"
++                                    Background="#16FFFFFF"
++                                    BorderBrush="#38FFFFFF"
++                                    BorderThickness="1"
++                                    Padding="3"
++                                    VerticalAlignment="Center"
++                                    Focusable="True"
++                                    Cursor="Hand"
++                                    IsEnabled="{Binding CanEditFmConfiguration}"
++                                    AutomationProperties.Name="推荐方式"
++                                    ToolTip.Tip="根据风格 / 根据口味 / 探索；拖动灰色滑块或点击切换"
++                                    PointerPressed="OnFmStrategyPointerPressed"
++                                    PointerMoved="OnFmStrategyPointerMoved"
++                                    PointerReleased="OnFmStrategyPointerReleased"
++                                    PointerCaptureLost="OnFmStrategyPointerCaptureLost"
++                                    KeyDown="OnFmStrategyKeyDown">
++                                <Grid x:Name="FmStrategySlots" RowDefinitions="*,*,*" IsHitTestVisible="False">
++                                    <Border x:Name="FmStrategyThumb"
++                                            Grid.RowSpan="3"
++                                            Height="36"
++                                            VerticalAlignment="Top"
++                                            CornerRadius="999"
++                                            Background="#B0788187"
++                                            BorderBrush="#70DDE3E7"
++                                            BorderThickness="1"
++                                            IsHitTestVisible="False" />
++                                    <TextBlock Grid.Row="0" Text="风&#10;格" FontSize="11" LineHeight="12" TextAlignment="Center" FontWeight="SemiBold"
++                                               Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
++                                    <TextBlock Grid.Row="1" Text="口&#10;味" FontSize="11" LineHeight="12" TextAlignment="Center" FontWeight="SemiBold"
++                                               Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
++                                    <TextBlock Grid.Row="2" Text="探&#10;索" FontSize="11" LineHeight="12" TextAlignment="Center" FontWeight="SemiBold"
++                                               Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
++                                </Grid>
++                            </Border>
++                            <Grid Grid.Column="1" RowDefinitions="*,Auto">
+                             <Grid Grid.Row="0"
+                                   ColumnDefinitions="*,104"
+                                   ColumnSpacing="14">
+@@ -208,12 +234,11 @@
+                                         </Button>
+                                     </StackPanel>
+ 
+-                                    <Button Classes="fm-pool-toggle"
+-                                            HorizontalAlignment="Left"
+-                                            IsVisible="{Binding CanUsePersonalFm}"
+-                                            IsEnabled="{Binding CanEditFmConfiguration}"
+-                                            Command="{Binding TogglePersonalFmSongPoolCommand}"
+-                                            Content="{Binding FmSongPoolButtonText}" />
++                                    <TextBlock Text="{Binding FmCardTagline}"
++                                               Foreground="#DDE8FF"
++                                               FontSize="11"
++                                               TextTrimming="CharacterEllipsis"
++                                               ToolTip.Tip="{Binding FmCardTagline}" />
+ 
+                                     <TextBlock Text="{Binding FmCardSubtitle}"
+                                                Foreground="#DDE8FF"
+@@ -316,6 +341,7 @@
+                                               Height="15" />
+                                 </Button>
+                             </StackPanel>
++                            </Grid>
+                         </Grid>
+                     </Border>
+                 </Grid>
+--- a/src/Apps/KugouAvaloniaPlayer/Views/DailyRecommendView.axaml.cs
++++ b/src/Apps/KugouAvaloniaPlayer/Views/DailyRecommendView.axaml.cs
+@@ -1,11 +1,157 @@
++using System;
++using System.ComponentModel;
++using Avalonia.Animation;
+ using Avalonia.Controls;
++using Avalonia.Input;
++using Avalonia.Media;
++using KugouAvaloniaPlayer.Models;
++using KugouAvaloniaPlayer.ViewModels;
+ 
+ namespace KugouAvaloniaPlayer.Views;
+ 
+ public partial class DailyRecommendView : UserControl
+ {
++    private readonly TranslateTransform _fmThumbTransform = new();
++    private readonly Transitions _fmThumbTransitions =
++    [
++        new DoubleTransition { Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(160) }
++    ];
++    private DailyRecommendViewModel? _fmViewModel;
++    private IPointer? _fmPointer;
++    private double _fmGrabOffset;
++    private double _fmThumbOffset;
++
+     public DailyRecommendView()
+     {
+         InitializeComponent();
++        FmStrategyThumb.RenderTransform = _fmThumbTransform;
++        DataContextChanged += (_, _) => ObserveFmSelection();
++        AttachedToVisualTree += (_, _) => ObserveFmSelection();
++        DetachedFromVisualTree += (_, _) =>
++        {
++            CancelFmStrategyDrag();
++            if (_fmViewModel != null) _fmViewModel.PropertyChanged -= OnFmSelectionChanged;
++            _fmViewModel = null;
++        };
++        FmStrategySlots.SizeChanged += (_, _) => MoveFmThumbToSelection(false);
++        FmStrategyTrack.PropertyChanged += (_, e) =>
++        {
++            if (e.Property == IsEnabledProperty && !FmStrategyTrack.IsEnabled && _fmPointer != null) CancelFmStrategyDrag();
++        };
+     }
+-}+
++    private void ObserveFmSelection()
++    {
++        if (_fmViewModel != null) _fmViewModel.PropertyChanged -= OnFmSelectionChanged;
++        CancelFmStrategyDrag();
++        _fmViewModel = DataContext as DailyRecommendViewModel;
++        if (_fmViewModel != null) _fmViewModel.PropertyChanged += OnFmSelectionChanged;
++        MoveFmThumbToSelection(false);
++    }
++
++    private void OnFmSelectionChanged(object? sender, PropertyChangedEventArgs e)
++    {
++        if (e.PropertyName != nameof(DailyRecommendViewModel.SelectedFmSongPoolId)) return;
++        if (_fmPointer != null) CancelFmStrategyDrag();
++        else MoveFmThumbToSelection(true);
++    }
++
++    private double FmSlotHeight => FmStrategySlots.Bounds.Height / 3;
++    private int FmSelectedIndex => _fmViewModel?.SelectedFmSongPoolId switch
++    {
++        PersonalFmSongPoolId.Style => 0,
++        PersonalFmSongPoolId.Explore => 2,
++        _ => 1
++    };
++
++    private void MoveFmThumb(double offset, bool animate)
++    {
++        if (FmSlotHeight <= 0) return;
++        FmStrategyThumb.Height = FmSlotHeight;
++        _fmThumbOffset = Math.Clamp(offset, 0, FmSlotHeight * 2);
++        _fmThumbTransform.Transitions = animate ? _fmThumbTransitions : null;
++        _fmThumbTransform.Y = _fmThumbOffset;
++    }
++
++    private void MoveFmThumbToSelection(bool animate)
++    {
++        if (_fmPointer == null) MoveFmThumb(FmSelectedIndex * FmSlotHeight, animate);
++    }
++
++    private void OnFmStrategyPointerPressed(object? sender, PointerPressedEventArgs e)
++    {
++        if (_fmViewModel == null || _fmPointer != null || !FmStrategyTrack.IsEffectivelyEnabled || FmSlotHeight <= 0) return;
++        if (e.Pointer.Type != PointerType.Touch && !e.GetCurrentPoint(FmStrategyTrack).Properties.IsLeftButtonPressed) return;
++        FmStrategyTrack.Focus();
++        _fmPointer = e.Pointer;
++        _fmPointer.Capture(FmStrategyTrack);
++        var y = e.GetPosition(FmStrategySlots).Y;
++        _fmGrabOffset = y >= _fmThumbOffset && y <= _fmThumbOffset + FmSlotHeight
++            ? y - _fmThumbOffset : FmSlotHeight / 2;
++        MoveFmThumb(y - _fmGrabOffset, false);
++        e.Handled = true;
++    }
++
++    private void OnFmStrategyPointerMoved(object? sender, PointerEventArgs e)
++    {
++        if (_fmPointer?.Id != e.Pointer.Id) return;
++        MoveFmThumb(e.GetPosition(FmStrategySlots).Y - _fmGrabOffset, false);
++        e.Handled = true;
++    }
++
++    private void OnFmStrategyPointerReleased(object? sender, PointerReleasedEventArgs e)
++    {
++        if (_fmPointer?.Id != e.Pointer.Id) return;
++        if (e.Pointer.Type == PointerType.Mouse && e.InitialPressMouseButton != MouseButton.Left) return;
++        MoveFmThumb(e.GetPosition(FmStrategySlots).Y - _fmGrabOffset, false);
++        var index = FmSlotHeight > 0
++            ? (int)Math.Round(_fmThumbOffset / FmSlotHeight, MidpointRounding.AwayFromZero) : FmSelectedIndex;
++        _fmPointer = null;
++        e.Pointer.Capture(null);
++        SelectFmStrategy(Math.Clamp(index, 0, 2));
++        e.Handled = true;
++    }
++
++    private void OnFmStrategyPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
++    {
++        if (_fmPointer?.Id == e.Pointer.Id) CancelFmStrategyDrag();
++    }
++
++    private void CancelFmStrategyDrag()
++    {
++        var pointer = _fmPointer;
++        _fmPointer = null;
++        pointer?.Capture(null);
++        MoveFmThumbToSelection(false);
++    }
++
++    private void OnFmStrategyKeyDown(object? sender, KeyEventArgs e)
++    {
++        var index = e.Key switch
++        {
++            Key.Up => Math.Max(0, FmSelectedIndex - 1),
++            Key.Down => Math.Min(2, FmSelectedIndex + 1),
++            Key.Home => 0,
++            Key.End => 2,
++            _ => -1
++        };
++        if (index < 0) return;
++        SelectFmStrategy(index);
++        e.Handled = true;
++    }
++
++    private void SelectFmStrategy(int index)
++    {
++        if (_fmViewModel == null || !FmStrategyTrack.IsEffectivelyEnabled) { MoveFmThumbToSelection(false); return; }
++        var pool = index switch
++        {
++            0 => PersonalFmSongPoolId.Style,
++            2 => PersonalFmSongPoolId.Explore,
++            _ => PersonalFmSongPoolId.Taste
++        };
++        MoveFmThumb(index * FmSlotHeight, true);
++        var command = _fmViewModel.ChangePersonalFmSongPoolCommand;
++        if (command.CanExecute(pool)) command.Execute(pool);
++        else MoveFmThumbToSelection(true);
++    }
++}
+--- a/src/Apps/KugouAvaloniaPlayer/Views/MainWindow.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Views/MainWindow.axaml
+@@ -14,7 +14,7 @@
+                  x:DataType="vm:MainWindowViewModel"
+                  Name="RootWindow"
+                  Icon="/Assets/ka-music.ico"
+-                 Title="KA Music"
++                 Title="Soul × 酷狗"
+                  Background="Transparent"
+                  CanMaximize="True"
+                  TransparencyLevelHint="Transparent">
+@@ -310,12 +310,15 @@
+             IsSearchEnabled="False">
+ 
+             <localControls:KugouSideMenu.HeaderContent>
++                <StackPanel>
+                 <Border Margin="16,10,16,14"
+                         Padding="8"
+                         CornerRadius="10"
+                         Background="{DynamicResource SukiPrimaryColorLow}">
+                     <localControls:UserAvatarControl />
+                 </Border>
++                    <localControls:SignalPathControl Margin="8,0,8,10" DataContext="{Binding Player}" />
++                </StackPanel>
+             </localControls:KugouSideMenu.HeaderContent>
+ 
+             <localControls:KugouSideMenu.ItemTemplate>
+--- a/src/Apps/KugouAvaloniaPlayer/Views/SettingView.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Views/SettingView.axaml
+@@ -86,40 +86,102 @@
+                 </StackPanel>
+             </Border>
+ 
+-            <ScrollViewer Grid.Column="1"
+-                          HorizontalScrollBarVisibility="Disabled"
+-                          VerticalScrollBarVisibility="Auto"
+-                          Padding="0,0,0,24">
+-                <StackPanel Spacing="12" Margin="2,0,4,96">
+-                    <Grid ColumnDefinitions="*,Auto"
+-                          ColumnSpacing="12">
+-                        <TextBlock Text="设置"
+-                                   FontSize="22"
+-                                   FontWeight="Bold"
+-                                   Foreground="{DynamicResource SukiText}"
+-                                   VerticalAlignment="Center" />
+-
+-                        <Button Grid.Column="1"
+-                                Classes="Basic"
+-                                Command="{Binding $parent[localControls:KugouWindow].((vm:MainWindowViewModel)DataContext).NavigateBackCommand}"
+-                                HorizontalAlignment="Right"
+-                                VerticalAlignment="Center"
+-                                Cursor="Hand"
+-                                ToolTip.Tip="返回">
+-                            <StackPanel Orientation="Horizontal" Spacing="6">
+-                                <PathIcon Data="{x:Static suki:Icons.ChevronLeft}"
+-                                          Width="16"
+-                                          Height="16" />
+-                                <TextBlock Text="返回" />
+-                            </StackPanel>
+-                        </Button>
+-                    </Grid>
+-
++            <Grid Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="12">
++                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="2,0,4,0">
++                    <TextBlock Text="设置"
++                               FontSize="22"
++                               FontWeight="Bold"
++                               Foreground="{DynamicResource SukiText}"
++                               VerticalAlignment="Center" />
++
++                    <Button Grid.Column="1"
++                            x:Name="SettingsBackButton"
++                            Classes="Basic"
++                            Command="{Binding $parent[localControls:KugouWindow].((vm:MainWindowViewModel)DataContext).NavigateBackCommand}"
++                            HorizontalAlignment="Right"
++                            VerticalAlignment="Center"
++                            Cursor="Hand"
++                            ToolTip.Tip="返回">
++                        <StackPanel Orientation="Horizontal" Spacing="6">
++                            <PathIcon Data="{x:Static suki:Icons.ChevronLeft}"
++                                      Width="16"
++                                      Height="16" />
++                            <TextBlock Text="返回" />
++                        </StackPanel>
++                    </Button>
++                </Grid>
++
++                <ScrollViewer Grid.Row="1"
++                              HorizontalScrollBarVisibility="Disabled"
++                              VerticalScrollBarVisibility="Auto"
++                              Padding="0,0,0,24">
++                    <StackPanel Spacing="12" Margin="2,0,4,96">
+                     <suki:GlassCard IsOpaque="True" Padding="14" IsVisible="{Binding IsGeneralSection}">
+                         <StackPanel Spacing="10">
+                             <TextBlock Text="常规"
+                                        FontWeight="SemiBold"
+                                        FontSize="16" />
++
++                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6">
++                                <StackPanel>
++                                    <TextBlock Text="银灰薄荷" FontWeight="DemiBold" />
++                                    <TextBlock Text="Soul 配色：银灰背景、淡薄荷卡片、深灰文字"
++                                               FontSize="12" Foreground="{DynamicResource SukiLowText}" />
++                                </StackPanel>
++                                <ToggleSwitch Grid.Column="1"
++                                              IsChecked="{Binding IsSilverMintTheme, Mode=TwoWay}" />
++                            </Grid>
++
++                            <StackPanel Spacing="10" Margin="0,12">
++                                <TextBlock Text="Soul 音频引擎" FontSize="16" FontWeight="SemiBold" />
++                                <ToggleSwitch Content="使用 Soul 播放后端（切换后重启应用）" IsChecked="{Binding UseSoulPlayback}" />
++                                <TextBlock Text="支持边下边播、WASAPI 独占和流式重采样。原生 BASS 后端保留。" TextWrapping="Wrap" />
++                                <StackPanel Spacing="8" IsVisible="{Binding UseSoulPlayback}">
++                                    <TextBlock Text="当前 Soul 适配暂不支持 BASS 均衡器、空间音效、变速、频谱和双轨转场；这些功能请切回 BASS 使用。" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
++                                    <ToggleSwitch Content="WASAPI 独占（暂停后自动释放设备）" IsChecked="{Binding SoulExclusive}" />
++                                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="6">
++                                        <TextBlock Text="目标采样率（0 = 自动）" />
++                                        <ComboBox Grid.Column="1" ItemsSource="{Binding SoulRateOptions}" SelectedItem="{Binding SoulSampleRate}" />
++                                        <TextBlock Grid.Row="1" Text="重采样引擎" />
++                                        <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SoulResamplerOptions}" SelectedItem="{Binding SoulResampler}" />
++                                        <TextBlock Grid.Row="2" Text="质量档位" />
++                                        <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding SoulQualityOptions}" SelectedItem="{Binding SoulQuality}" />
++                                        <TextBlock Grid.Row="3" Text="相位（linear / intermediate / minimum）" />
++                                        <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{Binding SoulPhaseOptions}" SelectedItem="{Binding SoulPhase}" />
++                                    </Grid>
++                                    <TextBlock Text="r8brain minimum 是 FIR 最小相位，不等同 PRO 全链路最小相位。Rubato 仅支持 linear。" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
++                                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="6">
++                                        <TextBlock Text="独占设备缓冲（ms；0 = 自动）" />
++                                        <ComboBox Grid.Column="1" ItemsSource="{Binding SoulDeviceBufferOptions}" SelectedItem="{Binding SoulDeviceBufferMs}" />
++                                        <TextBlock Grid.Row="1" Text="解码预读缓冲（ms）" />
++                                        <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding SoulReadAheadOptions}" SelectedItem="{Binding SoulReadAheadMs}" />
++                                    </Grid>
++                                    <TextBlock Text="缓冲不是重采样质量档位。设备缓冲自动应用并保留在独占开关之外；预读在下次加载音源时生效。实际值见音频链路输出提示。" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
++                                    <TextBlock Text="自动（0）：独占时优先匹配源采样率，并取该档最高可用位深；不支持则取探测到的最高采样率及其可用位深。共享模式跟随系统混音格式。" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
++                                    <Button Content="应用输出参数" Command="{Binding ApplySoulOutputCommand}" />
++                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
++                                        <ComboBox ItemsSource="{Binding SoulDevices}" SelectedItem="{Binding SelectedSoulDevice}" IsEnabled="{Binding CanSelectSoulDevice}" HorizontalAlignment="Stretch" />
++                                        <ToggleSwitch Grid.Column="1" Content="自动切换" IsChecked="{Binding SoulAutoSwitchDevices, Mode=TwoWay}" VerticalAlignment="Center" />
++                                    </Grid>
++                                    <StackPanel IsVisible="{Binding SoulAutoSwitchDevices}" Spacing="8">
++                                        <TextBlock Text="设备优先级（从上到下）：默认耳机 ＞ 扬声器 ＞ 显示器音频 ＞ 其他" TextWrapping="Wrap" />
++                                        <ListBox ItemsSource="{Binding SoulDevicePriorities}" SelectedItem="{Binding SelectedSoulPriority}" MaxHeight="180" MinHeight="50" />
++                                        <StackPanel Orientation="Horizontal" Spacing="8">
++                                            <Button Content="上移" Command="{Binding MoveSoulPriorityUpCommand}" />
++                                            <Button Content="下移" Command="{Binding MoveSoulPriorityDownCommand}" />
++                                            <Button Content="恢复默认优先级" Command="{Binding ResetSoulPrioritiesCommand}" />
++                                        </StackPanel>
++                                        <TextBlock Text="插拔事件优先；每 10 秒仅检查设备列表兜底，不打开声卡或探测格式。未连接设备会跳过；自定义排序后，新设备按类别追加。关闭自动切换后可手动选择。" TextWrapping="Wrap" Foreground="{DynamicResource SukiLowText}" />
++                                    </StackPanel>
++                                    <TextBlock Text="{Binding SoulDeviceRoutingStatus}" TextWrapping="Wrap" />
++                                    <StackPanel Orientation="Horizontal" Spacing="8">
++                                        <Button Content="刷新设备" Command="{Binding RefreshSoulDevicesCommand}" />
++                                        <Button Content="切换设备" Command="{Binding SwitchSoulDeviceCommand}" IsEnabled="{Binding CanSelectSoulDevice}" />
++                                        <Button Content="读取实际输出状态" Command="{Binding RefreshSoulStatusCommand}" />
++                                    </StackPanel>
++                                    <TextBlock Text="{Binding SoulOutputStatus}" TextWrapping="Wrap" />
++                                </StackPanel>
++                            </StackPanel>
+ 
+                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6">
+                                 <StackPanel>
+@@ -297,7 +359,7 @@
+                             <Grid ColumnDefinitions="*,Auto"
+                                   ColumnSpacing="12"
+                                   Margin="0,6"
+-                                  IsVisible="{Binding IsOutputDeviceSelectionVisible}">
++                                  IsVisible="{Binding IsOutputDeviceSelectionVisible}" IsEnabled="{Binding Player.IsBassBackend}">
+                                 <StackPanel>
+                                     <TextBlock Text="输出设备" FontWeight="DemiBold" />
+                                     <TextBlock Text="选择播放声音输出到哪个系统音频设备"
+@@ -364,7 +426,7 @@
+                                 </ComboBox>
+                             </Grid>
+ 
+-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6">
++                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6" IsEnabled="{Binding Player.IsBassBackend}">
+                                 <StackPanel>
+                                     <TextBlock Text="音效预设" FontWeight="DemiBold" />
+                                     <TextBlock Text="选择预设风格或手动调节"
+@@ -389,7 +451,7 @@
+                                 </Grid>
+                             </Grid>
+ 
+-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6">
++                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6" IsEnabled="{Binding Player.IsBassBackend}">
+                                 <StackPanel>
+                                     <TextBlock Text="智能过渡" FontWeight="DemiBold" />
+                                     <TextBlock Text="自动预加载并在尾段平滑切到下一首"
+@@ -400,7 +462,7 @@
+                                               IsChecked="{Binding EnableSeamlessTransition, Mode=TwoWay}" />
+                             </Grid>
+ 
+-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6">
++                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6" IsEnabled="{Binding Player.IsBassBackend}">
+                                 <StackPanel>
+                                     <TextBlock Text="自动音量平衡" FontWeight="DemiBold" />
+                                     <TextBlock Text="按歌曲响度自动补偿播放音量"
+@@ -411,7 +473,7 @@
+                                               IsChecked="{Binding EnableVolumeNormalization, Mode=TwoWay}" />
+                             </Grid>
+ 
+-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6">
++                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6" IsEnabled="{Binding Player.IsBassBackend}">
+                                 <StackPanel>
+                                     <TextBlock Text="播放页音频可视化" FontWeight="DemiBold" />
+                                     <TextBlock Text="控制播放页面进度条下方的频谱动画显示"
+@@ -422,7 +484,7 @@
+                                               IsChecked="{Binding EnableNowPlayingVisualizer, Mode=TwoWay}" />
+                             </Grid>
+ 
+-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6">
++                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,6" IsEnabled="{Binding Player.IsBassBackend}">
+                                 <StackPanel>
+                                     <TextBlock Text="空间音效" FontWeight="DemiBold" />
+                                     <TextBlock Text="不保证好用"
+@@ -1213,7 +1275,8 @@
+                     <Border Height="64"
+                             IsHitTestVisible="False" />
+                 </StackPanel>
+-            </ScrollViewer>
++                </ScrollViewer>
++            </Grid>
+         </Grid>
+     </suki:GlassCard>
+ </UserControl>--- a/src/Apps/KugouAvaloniaPlayer/Views/NowPlayingThemes/FumeNowPlayingThemeView.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Views/NowPlayingThemes/FumeNowPlayingThemeView.axaml
+@@ -1,4 +1,5 @@
+ <UserControl xmlns="https://github.com/avaloniaui"
++             xmlns:seek="using:KugouAvaloniaPlayer.Controls"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:suki="https://github.com/kikipoulet/SukiUI"
+              xmlns:controls="using:KugouAvaloniaPlayer.Controls"
+@@ -114,10 +115,11 @@
+                            FontFamily="Monospace"
+                            Foreground="#C8D6A91F"
+                            VerticalAlignment="Center" />
+-                <Slider Grid.Column="1"
++                <seek:PlaybackSeekSlider Grid.Column="1"
+                         Minimum="0"
+                         Maximum="{Binding Player.TotalDurationSeconds}"
+-                        Value="{Binding Player.CurrentPositionSeconds}"
++                        Value="{Binding Player.CurrentPositionSeconds, Mode=OneWay}"
++                        SeekController="{Binding Player.ProgressSeek}"
+                         IsSnapToTickEnabled="False"
+                         Classes="Player PlayerDark PlayerCompact"
+                         VerticalAlignment="Center" />
+--- a/src/Apps/KugouAvaloniaPlayer/Views/NowPlayingThemes/SonnetNowPlayingThemeView.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Views/NowPlayingThemes/SonnetNowPlayingThemeView.axaml
+@@ -1,4 +1,5 @@
+ <UserControl xmlns="https://github.com/avaloniaui"
++             xmlns:seek="using:KugouAvaloniaPlayer.Controls"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:effects="using:AvaloniaSilkEffects"
+              xmlns:vm="using:KugouAvaloniaPlayer.ViewModels"
+@@ -66,10 +67,11 @@
+                            FontFamily="Monospace"
+                            Foreground="#C8E8ECF3"
+                            VerticalAlignment="Center" />
+-                <Slider Grid.Column="1"
++                <seek:PlaybackSeekSlider Grid.Column="1"
+                         Minimum="0"
+                         Maximum="{Binding Player.TotalDurationSeconds}"
+-                        Value="{Binding Player.CurrentPositionSeconds}"
++                        Value="{Binding Player.CurrentPositionSeconds, Mode=OneWay}"
++                        SeekController="{Binding Player.ProgressSeek}"
+                         IsSnapToTickEnabled="False"
+                         Classes="Player PlayerDark PlayerCompact"
+                         VerticalAlignment="Center" />
+--- a/src/Apps/KugouAvaloniaPlayer/Views/NowPlayingThemes/StandardNowPlayingThemeView.axaml
++++ b/src/Apps/KugouAvaloniaPlayer/Views/NowPlayingThemes/StandardNowPlayingThemeView.axaml
+@@ -1,4 +1,5 @@
+ <UserControl xmlns="https://github.com/avaloniaui"
++             xmlns:seek="using:KugouAvaloniaPlayer.Controls"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:suki="https://github.com/kikipoulet/SukiUI"
+              xmlns:behaviors="using:KugouAvaloniaPlayer.Behaviors"
+@@ -431,8 +432,9 @@
+                           Margin="0,4,0,0"
+                           HorizontalAlignment="Stretch">
+                         <Grid ColumnDefinitions="Auto, *">
+-                            <Slider Grid.Column="1" Minimum="0" Maximum="{Binding Player.TotalDurationSeconds}"
+-                                    Value="{Binding Player.CurrentPositionSeconds}"
++                            <seek:PlaybackSeekSlider Grid.Column="1" Minimum="0" Maximum="{Binding Player.TotalDurationSeconds}"
++                                    Value="{Binding Player.CurrentPositionSeconds, Mode=OneWay}"
++                                    SeekController="{Binding Player.ProgressSeek}"
+                                     Margin="8,0" IsSnapToTickEnabled="False"
+                                     HorizontalAlignment="Stretch"
+                                     Classes="Player PlayerDark" />
+--- a/src/Libraries/SimpleAudio/DualTrackAudioPlayer.cs
++++ b/src/Libraries/SimpleAudio/DualTrackAudioPlayer.cs
+@@ -2,7 +2,7 @@
+ 
+ namespace SimpleAudio;
+ 
+-public sealed class DualTrackAudioPlayer : IDisposable
++public sealed class DualTrackAudioPlayer : IAudioPlayer
+ {
+     private readonly object _crossfadeGate = new();
+     private readonly SimpleAudioPlayer _deckA = new();
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/IAudioPlayer.cs
+@@ -0,0 +1,60 @@
++namespace SimpleAudio;
++
++/// <summary>
++/// Application-facing playback boundary. Implementations own output devices and
++/// must report unsupported capabilities rather than pretending effects are active.
++/// Keep this boundary independent of BASS stream handles and Soul transport details.
++/// </summary>
++public interface IAudioPlayer : IDisposable
++{
++    event Action? PlaybackEnded;
++    bool IsPlaying { get; }
++    bool IsPaused { get; }
++    bool IsStopped { get; }
++    bool IsStalled { get; }
++    bool IsCrossfading { get; }
++    float CrossfadeProgress { get; }
++    bool HasPreparedTrack { get; }
++    string? ActiveSource { get; }
++    string? PreparedSource { get; }
++    string? LastErrorDetail { get; }
++
++    bool Load(string url, float normalizationGain = 1.0f);
++    bool Load(
++        Stream inputStream,
++        long contentLength,
++        string sourceDescription,
++        IDisposable? owner = null,
++        float normalizationGain = 1.0f);
++    bool PrepareNext(string url, float normalizationGain = 1.0f);
++    bool PrepareNext(
++        Stream inputStream,
++        long contentLength,
++        string sourceDescription,
++        IDisposable? owner = null,
++        float normalizationGain = 1.0f);
++    bool SwitchToPrepared();
++    void CancelPrepared();
++    void Play();
++    void Pause();
++    void Stop();
++    void SetVolume(float volume);
++    bool SetOutputDevice(int deviceId);
++    float GetVolume();
++    void SetPlaybackSpeed(float speed);
++    float GetPlaybackSpeed();
++    void SetVolumeNormalizationEnabled(bool enabled);
++    void SetActiveNormalizationGain(float gain);
++    void SetPosition(TimeSpan time);
++    void SetPosition(double percentage);
++    TimeSpan GetDuration();
++    TimeSpan GetPosition();
++    AudioAnalysisSnapshot GetActiveAnalysisSnapshot();
++    void SetEQ(float[]? gains);
++    void SetSurround(bool enable);
++    void SetStereoWidth(float width);
++    void SetReverbAmount(float amount);
++    void SetReverbTime(float milliseconds);
++    bool StartCrossfade(TransitionProfile profile, double? availableOverlapSec = null);
++    void AbortCrossfade();
++}
+--- a/src/Libraries/SimpleAudio/PersistentAudioAnalysisCache.cs
++++ b/src/Libraries/SimpleAudio/PersistentAudioAnalysisCache.cs
+@@ -298,7 +298,7 @@
+ 
+     private static string ResolveLocalCacheRoot()
+     {
+-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
++        var localAppData = SimpleAudio.IntegrationProfile.LocalRoot;
+         return string.IsNullOrWhiteSpace(localAppData)
+             ? Path.GetTempPath()
+             : localAppData;
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/Soul/IntegrationProfile.cs
+@@ -0,0 +1,17 @@
++using System.Security.Cryptography;
++using System.Text;
++
++namespace SimpleAudio;
++
++public static class IntegrationProfile
++{
++    private static string? OverrideRoot => Environment.GetEnvironmentVariable("SOUL_KUGOU_PROFILE");
++    public static bool IsPortable => File.Exists(Path.Combine(AppContext.BaseDirectory,"portable.mode"));
++    private static string? LocalProfile => !string.IsNullOrWhiteSpace(OverrideRoot)
++        ? Path.GetFullPath(OverrideRoot) : IsPortable ? Path.Combine(AppContext.BaseDirectory,"data") : null;
++    public static string RoamingRoot => LocalProfile
++        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"SoulKugou");
++    public static string LocalRoot => LocalProfile is {} profile ? Path.Combine(profile,"cache")
++        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SoulKugou");
++    public static string InstanceSuffix => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(RoamingRoot)))[..16];
++}
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/Soul/OutputDevicePriority.cs
+@@ -0,0 +1,36 @@
++namespace SimpleAudio;
++
++public enum OutputDeviceKind { Headphones, Speakers, DisplayAudio, Other }
++
++/// <summary>Stable endpoint identity and lightweight OS metadata; no format probing.</summary>
++public sealed record OutputDeviceDescriptor(string Id, string Name, OutputDeviceKind Kind,
++    bool IsAvailable = true, bool IsSystemDefault = false);
++
++public static class OutputDevicePriority
++{
++    public static OutputDeviceDescriptor? FindLegacyDevice(IReadOnlyList<OutputDeviceDescriptor> devices, string? name)
++    {
++        if(string.IsNullOrWhiteSpace(name))return null;
++        return devices.FirstOrDefault(d=>d.Name==name)
++            ?? devices.FirstOrDefault(d=>d.Name.StartsWith(name+" (",StringComparison.Ordinal));
++    }
++
++    /// <summary>Select a target only. The caller switches only if its stable ID changes.</summary>
++    public static OutputDeviceDescriptor? Select(IReadOnlyList<OutputDeviceDescriptor> devices,
++        bool automatic, IReadOnlyList<string> priorityIds, string? manualId, string? currentId)
++    {
++        var available = devices.Where(d => d.IsAvailable).ToArray();
++        if (!automatic)
++            return manualId == null ? available.FirstOrDefault(d => d.IsSystemDefault)
++                : available.FirstOrDefault(d => d.Id == manualId);
++        var order = new Dictionary<string, int>(StringComparer.Ordinal);
++        foreach (var id in priorityIds)
++            if (!string.IsNullOrWhiteSpace(id) && !order.ContainsKey(id)) order[id] = order.Count;
++        int Rank(OutputDeviceDescriptor d) => order.TryGetValue(d.Id, out var rank)
++            ? rank : order.Count + (int)d.Kind;
++        return available.OrderBy(Rank)
++            .ThenBy(d => d.Id == currentId ? 0 : 1)
++            .ThenBy(d => d.IsSystemDefault ? 0 : 1)
++            .ThenBy(d => d.Id, StringComparer.Ordinal).FirstOrDefault();
++    }
++}
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/Soul/SoulAudioPlayer.cs
+@@ -0,0 +1,254 @@
++using System.Text.Json;
++using System.Text.Json.Nodes;
++
++namespace SimpleAudio;
++
++/// <summary>Frontend adapter. Encoded HTTP audio is decoded incrementally by the child engine.</summary>
++public sealed class SoulAudioPlayer : IAudioPlayer
++{
++    private readonly object _gate = new();
++    private readonly object _commandGate = new();
++    private readonly string _executable;
++    private readonly CancellationTokenSource _lifetime = new();
++    private readonly JsonObject _configuration;
++    private SoulHostConnection? _host;
++    private bool _initialized;
++    private long _generation;
++    private int _loading;
++    private int _loadVersion;
++    private string? _trackId;
++    private string? _deviceName;
++    private int? _deviceBufferMs;
++    private int _readAheadMs;
++    private string _state = "stopped";
++    private double _position, _duration;
++    private float _volume = 1;
++    private bool _expectEnd, _seenPlaying, _disposed;
++    public string? LastErrorDetail { get; private set; }
++    public string? ActiveSource { get; private set; }
++    public SoulOutputDeviceRouter? DeviceRouting { get; private set; }
++    public void EnableDeviceRouting(bool automatic, IEnumerable<string> priority, string? manualId, string? legacyName)
++    {
++        DeviceRouting ??= new SoulOutputDeviceRouter(SetSoulOutputDevice, () => LastErrorDetail, automatic, priority, manualId, legacyName);
++    }
++    public string? PreparedSource { get; private set; }
++    public event Action? PlaybackEnded;
++    public bool IsPlaying => Volatile.Read(ref _state) == "playing";
++    public bool IsPaused => Volatile.Read(ref _state) == "paused";
++    public bool IsStopped => Volatile.Read(ref _state) == "stopped";
++    public bool IsStalled => Volatile.Read(ref _state) == "loading";
++    public bool IsCrossfading => false;
++    public float CrossfadeProgress => 0;
++    public bool HasPreparedTrack => PreparedSource != null;
++    public JsonElement? OutputStatus { get; private set; }
++
++    public SoulAudioPlayer(string executable, bool exclusive, int rate, string backend, string quality, string phase, string? deviceName = null, int? deviceBufferMs = null, int readAheadMs = 5000)
++    {
++        _executable = executable;
++        _deviceName = deviceName;
++        _deviceBufferMs = deviceBufferMs; _readAheadMs = readAheadMs;
++        _configuration = new JsonObject { ["op"]="configure", ["exclusive"]=exclusive, ["rate"]=rate,
++            ["backend"]=backend, ["quality"]=quality, ["phase"]=phase };
++        _ = Task.Run(PollAsync);
++    }
++
++    private SoulHostConnection Connect()
++    {
++        ObjectDisposedException.ThrowIf(_disposed,this);
++        if(_host is {IsClosed:false})return _host;
++        _host?.Dispose();_initialized=false;
++        return _host=new SoulHostConnection(_executable);
++    }
++    private SoulHostConnection Host
++    {
++        get
++        {
++            var connection=Connect();
++            if(_initialized)return connection;
++            if(_deviceName!=null)connection.Call(new JsonObject{["op"]="device",["name"]=_deviceName});
++            connection.Call(new JsonObject{["op"]="buffers",["device_ms"]=_deviceBufferMs,["read_ahead_ms"]=_readAheadMs});
++            connection.Call((JsonObject)_configuration.DeepClone());
++            connection.Call(new JsonObject{["op"]="volume",["percent"]=(int)Math.Round(_volume*100)});
++            _initialized=true;
++            return connection;
++        }
++    }
++    private bool Send(JsonObject command)
++    {
++        lock (_commandGate)
++        {
++            try { Host.Call(command); LastErrorDetail=null; return true; }
++            catch (Exception ex) { LastErrorDetail=ex.Message; return false; }
++        }
++    }
++    public bool Load(string url, float normalizationGain = 1)
++    {
++        lock (_commandGate)
++        {
++            var operation=Volatile.Read(ref _loadVersion);
++            Volatile.Write(ref _loading,1);
++            try
++            {
++                _expectEnd=false; _seenPlaying=false;
++                var id=Guid.NewGuid().ToString("N");
++                var source=Uri.TryCreate(url,UriKind.Absolute,out var uri) && uri.Scheme is "http" or "https" ? url : Path.GetFullPath(url);
++                var reply=Host.Call(new JsonObject{["op"]="load",["path"]=source,["track_id"]=id});
++                if(operation!=Volatile.Read(ref _loadVersion))return false;
++                lock (_gate)
++                {
++                _generation=reply.GetProperty("generation").GetInt64();_trackId=id;ActiveSource=url;
++                _position=0;_duration=0;_state="stopped";LastErrorDetail=null;
++                }
++                return true;
++            }
++            catch(Exception ex) { LastErrorDetail=ex.Message;return false; }
++            finally { Volatile.Write(ref _loading,0); }
++        }
++    }
++    public void CancelPendingLoad()
++    {
++        if(Volatile.Read(ref _loading)==0)return;
++        Interlocked.Increment(ref _loadVersion);
++        var connection=Interlocked.Exchange(ref _host,null);
++        connection?.Abort();
++        lock(_gate){_expectEnd=false;_seenPlaying=false;_state="stopped";OutputStatus=null;_position=0;_duration=0;_trackId=null;ActiveSource=null;}
++    }
++    // Intentionally never materialize a .NET stream as a whole temporary song.
++    // The coordinator routes HTTP URLs straight to the incremental host source.
++    public bool Load(Stream inputStream,long contentLength,string sourceDescription,IDisposable? owner=null,float normalizationGain=1)
++    { LastErrorDetail="Soul 后端暂不接受自定义 .NET Stream；请使用本地路径或 HTTP 音源。";owner?.Dispose();return false; }
++    public bool PrepareNext(string url,float normalizationGain=1)
++    { lock(_gate) { PreparedSource=url;return true; } }
++    public bool PrepareNext(Stream inputStream,long contentLength,string sourceDescription,IDisposable? owner=null,float normalizationGain=1)
++    { owner?.Dispose();LastErrorDetail="Soul 后端不接受自定义流预加载。";return false; }
++    public bool SwitchToPrepared()
++    { var source=PreparedSource;if(source==null)return false;PreparedSource=null;return Load(source); }
++    public void CancelPrepared() { lock(_gate) PreparedSource=null; }
++    public void Play() { if(Send(new JsonObject{["op"]="play"})) {lock(_gate)_expectEnd=true;} }
++    public void Pause() { Send(new JsonObject{["op"]="pause"}); }
++    public void Stop()
++    { CancelPendingLoad(); lock(_gate){_expectEnd=false;_seenPlaying=false;} if(_host!=null)Send(new JsonObject{["op"]="stop"});lock(_gate){_state="stopped";PreparedSource=null;} }
++    public void SetVolume(float volume)
++    { _volume=Math.Clamp(volume,0,1);Send(new JsonObject{["op"]="volume",["percent"]=(int)Math.Round(_volume*100)}); }
++    public float GetVolume() => Volatile.Read(ref _volume);
++    public bool SetOutputDevice(int deviceId)
++    {
++        if(deviceId!=-1) { LastErrorDetail="Soul 使用独立设备标识，不接受 BASS 的设备编号。";return false; }
++        return Send(new JsonObject{["op"]="device",["name"]=null});
++    }
++    public bool SetBuffers(int? deviceMs, int readAheadMs)
++    {
++        lock(_commandGate)
++        {
++            try{Connect().Call(new JsonObject{["op"]="buffers",["device_ms"]=deviceMs,["read_ahead_ms"]=readAheadMs});LastErrorDetail=null;}
++            catch(Exception ex){LastErrorDetail=ex.Message;return false;}
++            _deviceBufferMs=deviceMs;_readAheadMs=readAheadMs;return true;
++        }
++    }
++    public bool SetExclusive(bool enabled)
++    {
++        lock(_commandGate)
++        {
++            if(!Send(new JsonObject{["op"]="exclusive",["enabled"]=enabled}))return false;
++            _configuration["exclusive"]=enabled;
++            return true;
++        }
++    }
++    public bool Configure(bool exclusive, int rate, string backend, string quality, string phase)
++    {
++        lock(_commandGate)
++        {
++            var command=new JsonObject { ["op"]="configure",["exclusive"]=exclusive,["rate"]=rate,
++                ["backend"]=backend,["quality"]=quality,["phase"]=phase };
++            if(!Send(command))return false;
++            _configuration["exclusive"]=exclusive;_configuration["rate"]=rate;
++            _configuration["backend"]=backend;_configuration["quality"]=quality;_configuration["phase"]=phase;
++            return true;
++        }
++    }
++    public string[] GetSoulDevices()
++    {
++        lock (_commandGate)
++        {
++            try { return Connect().Call(new JsonObject { ["op"]="devices" }).EnumerateArray()
++                .Select(x=>x.GetProperty("name").GetString()!).ToArray(); }
++            catch(Exception ex){LastErrorDetail=ex.Message;return [];}
++        }
++    }
++    public JsonElement? GetOutputStatus() { lock(_gate) return OutputStatus; }
++    public bool SetSoulOutputDevice(string? name)
++    {
++        lock(_commandGate)
++        {
++            if(_disposed)return false;
++            SoulPlaybackDiagnostics.Write("device",$"request target={name??"default"} position={_position:F3}s");
++            try
++            {
++                if(_host is {IsClosed:false})_host.Call(new JsonObject{["op"]="device",["name"]=name});
++                LastErrorDetail=null;_deviceName=name;
++                SoulPlaybackDiagnostics.Write("device","target applied");return true;
++            }
++            catch(Exception ex){ReportPlaybackError(ex.Message);return false;}
++        }
++    }
++    private void ReportPlaybackError(string detail)
++    {
++        if(LastErrorDetail!=detail)SoulPlaybackDiagnostics.Write("error",$"position={_position:F3}s {detail}");
++        LastErrorDetail=detail;
++    }
++    public void SetPosition(TimeSpan time) => Send(new JsonObject{["op"]="seek",["seconds"]=time.TotalSeconds});
++    public void SetPosition(double percentage) { SetPosition(TimeSpan.FromSeconds(Volatile.Read(ref _duration)*Math.Clamp(percentage,0,1))); }
++    public TimeSpan GetDuration() => TimeSpan.FromSeconds(Math.Min(Volatile.Read(ref _duration),TimeSpan.MaxValue.TotalSeconds-1));
++    public TimeSpan GetPosition() => TimeSpan.FromSeconds(Volatile.Read(ref _position));
++    public AudioAnalysisSnapshot GetActiveAnalysisSnapshot() => AudioAnalysisSnapshot.Empty with {PositionSeconds=GetPosition().TotalSeconds,DurationSeconds=GetDuration().TotalSeconds};
++    public float GetPlaybackSpeed() => 1;
++    private void Unsupported(string name) => LastErrorDetail=$"Soul 后端尚未接入{name}；请使用原生 BASS 后端。";
++    public void SetPlaybackSpeed(float speed) {if(speed!=1)Unsupported("变速");}
++    public void SetVolumeNormalizationEnabled(bool enabled) {if(enabled)Unsupported("音量平衡");}
++    public void SetActiveNormalizationGain(float gain) {if(gain!=1)Unsupported("音量补偿");}
++    public void SetEQ(float[]? gains) {if(gains?.Any(x=>x!=0)==true)Unsupported("均衡器");}
++    public void SetSurround(bool enable) {if(enable)Unsupported("环绕音效");}
++    public void SetStereoWidth(float width) {if(width!=0)Unsupported("立体声扩展");}
++    public void SetReverbAmount(float amount) {if(amount!=0)Unsupported("混响");}
++    public void SetReverbTime(float milliseconds) { }
++    public bool StartCrossfade(TransitionProfile profile,double? availableOverlapSec=null) {Unsupported("双轨转场");return false;}
++    public void AbortCrossfade() { }
++
++    private async Task PollAsync()
++    {
++        try
++        {
++            using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(100));
++            while(await timer.WaitForNextTickAsync(_lifetime.Token).ConfigureAwait(false))
++            {
++                bool ended=false;
++                if(_host==null || _disposed)continue;
++                var connection=_host;
++                if(connection==null)continue;
++                try
++                {
++                    var snapshot=await connection.CallAsync(new JsonObject{["op"]="status"}, _lifetime.Token).ConfigureAwait(false);
++                    lock(_gate)
++                    {
++                        if(!ReferenceEquals(connection,_host))continue;
++                        OutputStatus=snapshot;
++                        if(snapshot.GetProperty("generation").GetInt64()!=_generation)continue;
++                        if(snapshot.TryGetProperty("track_id",out var id) && id.GetString()!=_trackId)continue;
++                        var errors=snapshot.GetProperty("errors");
++                        if(errors.GetArrayLength()>0){ReportPlaybackError(errors[errors.GetArrayLength()-1].GetString()??"Unknown playback error");_expectEnd=false;}
++                        _state=snapshot.GetProperty("state").GetString()??"stopped";
++                        _position=snapshot.GetProperty("position").GetDouble();_duration=snapshot.GetProperty("duration").GetDouble();
++                        if(_state=="playing")_seenPlaying=true;
++                        ended=_expectEnd&&_seenPlaying&&_state=="stopped";
++                        if(ended){_expectEnd=false;_seenPlaying=false;}
++                    }
++                }
++                catch(Exception ex){lock(_gate){if(ReferenceEquals(connection,_host)){ReportPlaybackError(ex.Message);_expectEnd=false;_state="stopped";}}}
++                if(ended)PlaybackEnded?.Invoke();
++            }
++        }
++        catch(OperationCanceledException) { }
++    }
++    public void Dispose()
++    { DeviceRouting?.Dispose();lock(_gate){if(_disposed)return;_disposed=true;_lifetime.Cancel();_host?.Dispose();_host=null;} }
++}
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/Soul/SoulHostConnection.cs
+@@ -0,0 +1,127 @@
++using System.Collections.Concurrent;
++using System.Diagnostics;
++using System.Text;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++
++namespace SimpleAudio;
++
++/// <summary>One private child process. Never attaches to a user's running Soul instance.</summary>
++internal sealed class SoulHostConnection : IDisposable
++{
++    private readonly Process _process;
++    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
++    private readonly SemaphoreSlim _writeGate = new(1, 1);
++    private long _nextId;
++    private int _disposed;
++    private Exception? _closedFailure;
++    public string? LastDiagnostic { get; private set; }
++    public bool IsClosed => Volatile.Read(ref _disposed)!=0 || Volatile.Read(ref _closedFailure)!=null;
++
++    public SoulHostConnection(string executable)
++    {
++        if (!File.Exists(executable)) throw new FileNotFoundException("未找到 Soul 音频引擎，请安装完整集成版。", executable);
++        _process = new Process { StartInfo = new ProcessStartInfo(Path.GetFullPath(executable))
++        {
++            UseShellExecute = false, CreateNoWindow = true,
++            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
++            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
++            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(executable))!
++        }};
++        _process.Start();
++        _ = ReadResponsesAsync();
++        _ = ReadDiagnosticsAsync();
++        try
++        {
++            var hello = Call(new JsonObject { ["op"] = "hello" });
++            if (hello.GetProperty("protocol").GetInt32() != 1) throw new IOException("Soul 播放协议版本不兼容。");
++        }
++        catch { Dispose(); throw; }
++    }
++
++    public JsonElement Call(JsonObject command) => CallAsync(command).GetAwaiter().GetResult();
++
++    public async Task<JsonElement> CallAsync(JsonObject command, CancellationToken cancellationToken = default)
++    {
++        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
++        if(Volatile.Read(ref _closedFailure) is {} failure)throw new IOException("Soul 音频引擎连接已关闭。",failure);
++        var id = Interlocked.Increment(ref _nextId);
++        var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
++        _pending[id] = completion;
++        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
++        timeout.CancelAfter(TimeSpan.FromSeconds(15));
++        try
++        {
++            await _writeGate.WaitAsync(timeout.Token).ConfigureAwait(false);
++            try
++            {
++                var line = new JsonObject { ["version"] = 1, ["id"] = id, ["command"] = command }.ToJsonString();
++                await _process.StandardInput.WriteLineAsync(line.AsMemory(), timeout.Token).ConfigureAwait(false);
++                await _process.StandardInput.FlushAsync(timeout.Token).ConfigureAwait(false);
++            }
++            finally { _writeGate.Release(); }
++            return await completion.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
++        }
++        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
++        {
++            // Unknown command outcome must not be retried on the same engine.
++            Dispose();
++            throw new TimeoutException("Soul 音频引擎响应超时，已关闭本次播放会话。请切换后端或重启播放器。");
++        }
++        finally { _pending.TryRemove(id, out _); }
++    }
++
++    private async Task ReadResponsesAsync()
++    {
++        Exception failure = new IOException("Soul 音频引擎已退出。");
++        try
++        {
++            while (await _process.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)
++            {
++                using var doc = JsonDocument.Parse(line);
++                var response = doc.RootElement;
++                if (response.GetProperty("version").GetInt32() != 1) throw new IOException("无效的 Soul 协议版本。");
++                var id = response.GetProperty("id").GetInt64();
++                if (!_pending.TryRemove(id, out var completion)) continue;
++                if (response.GetProperty("ok").GetBoolean()) completion.TrySetResult(response.GetProperty("data").Clone());
++                else completion.TrySetException(new IOException(response.GetProperty("error").GetString()));
++            }
++        }
++        catch (Exception ex) { failure = ex; }
++        finally
++        {
++            Volatile.Write(ref _closedFailure,failure);
++            foreach (var item in _pending) item.Value.TrySetException(failure);
++        }
++    }
++
++    private async Task ReadDiagnosticsAsync()
++    {
++        try
++        {
++            while (await _process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
++            {
++                LastDiagnostic=line;
++                if(line.StartsWith("[Soul HTTP]",StringComparison.Ordinal))SoulPlaybackDiagnostics.Write("http",line);
++                else if(line.StartsWith("[Soul Audio]",StringComparison.Ordinal))SoulPlaybackDiagnostics.Write("audio",line);
++            }
++        }
++        catch (Exception) { /* Shutdown closes the reader. */ }
++    }
++
++    public void Abort()
++    {
++        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
++        foreach(var item in _pending) item.Value.TrySetException(new OperationCanceledException("Soul 播放加载已取消。"));
++        try { if(!_process.HasExited)_process.Kill(entireProcessTree:true); } catch(Exception) { }
++        _process.Dispose();
++    }
++    public void Dispose()
++    {
++        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
++        foreach (var item in _pending) item.Value.TrySetException(new ObjectDisposedException(nameof(SoulHostConnection)));
++        try { _process.StandardInput.Close(); } catch (Exception) { }
++        try { if (!_process.WaitForExit(1500)) _process.Kill(entireProcessTree: true); } catch (Exception) { }
++        _process.Dispose();
++    }
++}
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/Soul/SoulOutputDeviceRouter.cs
+@@ -0,0 +1,99 @@
++namespace SimpleAudio;
++
++public interface IOutputDeviceSource : IDisposable
++{
++    event Action? Scanned;
++    IReadOnlyList<OutputDeviceDescriptor> Devices { get; }
++    long ScanCount { get; }
++    string? LastError { get; }
++    void RequestRefresh();
++}
++
++/// <summary>Serializes lightweight endpoint selection; opens output only when the target changes.</summary>
++public sealed class SoulOutputDeviceRouter : IDisposable
++{
++    private readonly object _gate = new();
++    private readonly IOutputDeviceSource _watcher;
++    private readonly Func<string?, bool> _switch;
++    private readonly Func<string?> _error;
++    private bool _automatic, _disposed, _pending, _running;
++    private string[] _priority = [];
++    private string? _manualId, _legacyName, _currentId;
++    public event Action? Changed;
++    public IReadOnlyList<OutputDeviceDescriptor> Devices => _watcher.Devices;
++    public string Status { get; private set; } = "正在读取输出设备…";
++    public IOutputDeviceSource Watcher => _watcher;
++
++    public SoulOutputDeviceRouter(Func<string?, bool> switchDevice, Func<string?> error,
++        bool automatic, IEnumerable<string> priority, string? manualId, string? legacyName, IOutputDeviceSource? source = null)
++    {
++        _switch=switchDevice; _error=error;
++        _automatic=automatic; _priority=priority.ToArray(); _manualId=manualId; _legacyName=legacyName;
++        _watcher=source??new WindowsOutputDeviceWatcher();
++        _watcher.Scanned+=QueueCheck;
++        QueueCheck();
++    }
++    public void Configure(bool automatic, IEnumerable<string> priority, string? manualId, string? legacyName)
++    {
++        lock(_gate)
++        {
++            _automatic=automatic; _priority=priority.ToArray(); _manualId=manualId; _legacyName=legacyName;
++            QueueCheck();
++        }
++    }
++    public void RequestRefresh() => _watcher.RequestRefresh();
++    private void QueueCheck()
++    {
++        lock(_gate)
++        {
++            if(_disposed)return;
++            _pending=true;
++            if(_running)return;
++            _running=true;
++            _=Task.Run(Process);
++        }
++    }
++    private void Process()
++    {
++        while(true)
++        {
++            bool automatic; string[] priority; string? manual, legacy;
++            lock(_gate)
++            {
++                if(_disposed || !_pending){_running=false;return;}
++                _pending=false;
++                automatic=_automatic;priority=_priority;manual=_manualId;legacy=_legacyName;
++            }
++            try
++            {
++                var devices=Devices;
++                // Never hold the UI configuration lock across a native device switch.
++                if(_watcher.ScanCount==0 || _watcher.LastError!=null)
++                    Status=_watcher.LastError??"正在读取输出设备…";
++                else
++                {
++                    if(_currentId!=null && !devices.Any(d=>d.Id==_currentId))_currentId=null;
++                    if(manual==null && !string.IsNullOrWhiteSpace(legacy))
++                        manual=OutputDevicePriority.FindLegacyDevice(devices,legacy)?.Id ?? "missing-legacy-device";
++                    var target=OutputDevicePriority.Select(devices,automatic,priority,manual,_currentId);
++                    if(target==null)
++                        Status=automatic?"没有可用输出设备，等待设备接入。":"手动设备未连接；保留选择，不切换到其他设备。";
++                    else if(target.Id!=_currentId)
++                    {
++                        if(_switch(target.Id))
++                        {_currentId=target.Id;Status=$"{(automatic?"自动":"手动")}输出：{target.Name}";}
++                        else Status=$"设备切换失败：{_error()??target.Name}（下次设备检查重试）";
++                    }
++                    else Status=$"{(automatic?"自动":"手动")}输出：{target.Name}";
++                }
++            }
++            catch(Exception ex){Status=ex.Message;}
++            try{Changed?.Invoke();}catch { /* UI shutdown must not terminate routing. */ }
++        }
++    }
++    public void Dispose()
++    {
++        lock(_gate){if(_disposed)return;_disposed=true;}
++        _watcher.Scanned-=QueueCheck;_watcher.Dispose();
++    }
++}
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/Soul/SoulPlaybackDiagnostics.cs
+@@ -0,0 +1,28 @@
++namespace SimpleAudio;
++
++/// <summary>Small, bounded playback diagnostics. Never log song URLs or login credentials.</summary>
++internal static class SoulPlaybackDiagnostics
++{
++    private static readonly object Gate = new();
++    public static void Write(string category, string detail)
++    {
++        // Native recovery messages only contain offsets, retry counts and sanitized errors.
++        // Omit any unexpected URL-bearing line rather than risk persisting signed credentials.
++        if(detail.Contains("http://",StringComparison.OrdinalIgnoreCase) || detail.Contains("https://",StringComparison.OrdinalIgnoreCase))
++            detail="[URL-bearing diagnostic omitted]";
++        if(detail.Length>1600)detail=detail[..1600];
++        try
++        {
++            lock(Gate)
++            {
++                var directory=Path.Combine(IntegrationProfile.RoamingRoot,"kugou","logs");
++                Directory.CreateDirectory(directory);
++                var path=Path.Combine(directory,"soul-playback.log");
++                if(File.Exists(path)&&new FileInfo(path).Length>1024*1024)File.Move(path,path+".1",true);
++                File.AppendAllText(path,$"{DateTimeOffset.Now:O} [{category}] {detail.Replace('\r',' ').Replace('\n',' ')}{Environment.NewLine}");
++            }
++        }
++        catch(IOException) { }
++        catch(UnauthorizedAccessException) { }
++    }
++}
+--- /dev/null
++++ b/src/Libraries/SimpleAudio/Soul/WindowsOutputDeviceWatcher.cs
+@@ -0,0 +1,207 @@
++using System.Diagnostics;
++using System.Runtime.InteropServices;
++
++namespace SimpleAudio;
++
++/// <summary>Core Audio notifications plus a 10-second endpoint-list-only fallback.
++/// Never activates IAudioClient or queries supported audio formats.</summary>
++public sealed class WindowsOutputDeviceWatcher : IOutputDeviceSource
++{
++    private readonly ManualResetEvent _stop = new(false);
++    private readonly AutoResetEvent _changed = new(false);
++    private readonly Thread _thread;
++    private int _disposed;
++    private OutputDeviceDescriptor[] _devices = [];
++    private long _scans;
++    private double _lastScanMs;
++    public event Action? Changed;
++    public event Action? Scanned;
++    public IReadOnlyList<OutputDeviceDescriptor> Devices => Volatile.Read(ref _devices);
++    public long ScanCount => Interlocked.Read(ref _scans);
++    public double LastScanMilliseconds => Volatile.Read(ref _lastScanMs);
++    public string? LastError { get; private set; }
++    public bool NotificationsActive { get; private set; }
++
++    public WindowsOutputDeviceWatcher()
++    {
++        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
++        _thread = new Thread(Run) { IsBackground=true, Name="Soul endpoint notifications" };
++        _thread.SetApartmentState(ApartmentState.MTA);
++        _thread.Start();
++    }
++    public void RequestRefresh() { try { _changed.Set(); } catch(ObjectDisposedException) { } }
++
++    private void Run()
++    {
++        IMMDeviceEnumerator? enumerator=null;
++        var callback=new EndpointNotifications(RequestRefresh);
++        try
++        {
++            enumerator=(IMMDeviceEnumerator)new MMDeviceEnumerator();
++            try{NotificationsActive=enumerator.RegisterEndpointNotificationCallback(callback)>=0;}
++            catch(COMException){NotificationsActive=false;} // Enumeration fallback still works without notifications.
++            var handles=new WaitHandle[]{_stop,_changed};
++            while(!_stop.WaitOne(0))
++            {
++                try
++                {
++                    var timer=Stopwatch.StartNew();
++                    var snapshot=Enumerate(enumerator);
++                    Volatile.Write(ref _lastScanMs,timer.Elapsed.TotalMilliseconds);
++                    LastError=null;
++                    if(!snapshot.SequenceEqual(Volatile.Read(ref _devices)))
++                    {
++                        Volatile.Write(ref _devices,snapshot);
++                        Changed?.Invoke();
++                    }
++                    Interlocked.Increment(ref _scans);
++                    Scanned?.Invoke();
++                }
++                catch(Exception ex){LastError=ex.Message;Scanned?.Invoke();}
++                var signal=WaitHandle.WaitAny(handles,10000);
++                if(signal==0)break;
++                if(signal==1)
++                {
++                    // Collapse bursts (added/state/default/property) into one scan.
++                    if(_stop.WaitOne(300))break;
++                    while(_changed.WaitOne(0)) { }
++                }
++            }
++        }
++        catch(Exception ex){LastError=ex.Message;}
++        finally
++        {
++            if(enumerator!=null)
++            {
++                if(NotificationsActive)enumerator.UnregisterEndpointNotificationCallback(callback);
++                Release(enumerator);
++            }
++            NotificationsActive=false;
++        }
++    }
++    private static OutputDeviceDescriptor[] Enumerate(IMMDeviceEnumerator enumerator)
++    {
++        string? defaultId=null;
++        if(enumerator.GetDefaultAudioEndpoint(0,1,out var defaultDevice)>=0)
++        {
++            try { if(defaultDevice.GetId(out var p)>=0){try{defaultId=Marshal.PtrToStringUni(p);}finally{Marshal.FreeCoTaskMem(p);}} }
++            finally{Release(defaultDevice);}
++        }
++        Marshal.ThrowExceptionForHR(enumerator.EnumAudioEndpoints(0,1,out var collection));
++        try
++        {
++            Marshal.ThrowExceptionForHR(collection.GetCount(out var count));
++            var devices=new List<OutputDeviceDescriptor>();
++            for(uint i=0;i<count;i++)
++            {
++                if(collection.Item(i,out var device)<0)continue;
++                try
++                {
++                    if(device.GetId(out var p)<0)continue;
++                    string? id;try{id=Marshal.PtrToStringUni(p);}finally{Marshal.FreeCoTaskMem(p);}
++                    if(string.IsNullOrEmpty(id))continue;
++                    var name=id;var form=10u;
++                    if(device.OpenPropertyStore(0,out var properties)>=0)
++                    {
++                        try
++                        {
++                            var nameKey=new PropertyKey(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"),14);
++                            if(properties.GetValue(ref nameKey,out var value)>=0)
++                            {try{if(value.Type==31)name=Marshal.PtrToStringUni(value.Pointer)??id;}finally{PropVariantClear(ref value);}}
++                            var formKey=new PropertyKey(new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"),0);
++                            if(properties.GetValue(ref formKey,out value)>=0)
++                            {try{if(value.Type is 3 or 19)form=value.Number;}finally{PropVariantClear(ref value);}}
++                        }
++                        finally{Release(properties);}
++                    }
++                    devices.Add(new(id,name,Classify(form,name),true,id==defaultId));
++                }
++                finally{Release(device);}
++            }
++            return devices.OrderBy(d=>d.Id,StringComparer.Ordinal).ToArray();
++        }
++        finally{Release(collection);}
++    }
++    private static OutputDeviceKind Classify(uint form,string name)
++    {
++        if(form is 3 or 5)return OutputDeviceKind.Headphones;
++        if(form==9)return OutputDeviceKind.DisplayAudio;
++        if(form==1)return OutputDeviceKind.Speakers;
++        var n=name.ToLowerInvariant();
++        if(n.Contains("耳机")||n.Contains("headphone")||n.Contains("headset"))return OutputDeviceKind.Headphones;
++        if(n.Contains("hdmi")||n.Contains("displayport")||n.Contains("显示器")||n.Contains("monitor"))return OutputDeviceKind.DisplayAudio;
++        if(n.Contains("扬声器")||n.Contains("speaker"))return OutputDeviceKind.Speakers;
++        return OutputDeviceKind.Other;
++    }
++    private static void Release(object value)
++    { if(OperatingSystem.IsWindows()&&Marshal.IsComObject(value))Marshal.ReleaseComObject(value); }
++    public void Dispose()
++    {
++        if(Interlocked.Exchange(ref _disposed,1)!=0)return;
++        _stop.Set();_changed.Set();
++        if(_thread.Join(2000)){_stop.Dispose();_changed.Dispose();}
++    }
++
++    [ComVisible(true),ClassInterface(ClassInterfaceType.None)]
++    private sealed class EndpointNotifications(Action notify) : IMMNotificationClient
++    {
++        public int OnDeviceStateChanged(string id,uint state){notify();return 0;}
++        public int OnDeviceAdded(string id){notify();return 0;}
++        public int OnDeviceRemoved(string id){notify();return 0;}
++        public int OnDefaultDeviceChanged(int flow,int role,string? id){if(flow==0)notify();return 0;}
++        public int OnPropertyValueChanged(string id,PropertyKey key){notify();return 0;}
++    }
++    [ComVisible(true),Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
++    private interface IMMNotificationClient
++    {
++        [PreserveSig]int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)]string id,uint state);
++        [PreserveSig]int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)]string id);
++        [PreserveSig]int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)]string id);
++        [PreserveSig]int OnDefaultDeviceChanged(int flow,int role,[MarshalAs(UnmanagedType.LPWStr)]string? id);
++        [PreserveSig]int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)]string id,PropertyKey key);
++    }
++    [ComImport,Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
++    private class MMDeviceEnumerator { }
++    [ComImport,Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
++    private interface IMMDeviceEnumerator
++    {
++        [PreserveSig]int EnumAudioEndpoints(int flow,uint state,out IMMDeviceCollection devices);
++        [PreserveSig]int GetDefaultAudioEndpoint(int flow,int role,out IMMDevice device);
++        [PreserveSig]int GetDevice([MarshalAs(UnmanagedType.LPWStr)]string id,out IMMDevice device);
++        [PreserveSig]int RegisterEndpointNotificationCallback(IMMNotificationClient callback);
++        [PreserveSig]int UnregisterEndpointNotificationCallback(IMMNotificationClient callback);
++    }
++    [ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
++    private interface IMMDeviceCollection
++    {
++        [PreserveSig]int GetCount(out uint count);
++        [PreserveSig]int Item(uint index,out IMMDevice device);
++    }
++    [ComImport,Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
++    private interface IMMDevice
++    {
++        [PreserveSig]int Activate(ref Guid iid,uint clsctx,IntPtr activation,out IntPtr instance);
++        [PreserveSig]int OpenPropertyStore(uint access,out IPropertyStore properties);
++        [PreserveSig]int GetId(out IntPtr id);
++        [PreserveSig]int GetState(out uint state);
++    }
++    [ComImport,Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
++    private interface IPropertyStore
++    {
++        [PreserveSig]int GetCount(out uint count);
++        [PreserveSig]int GetAt(uint index,out PropertyKey key);
++        [PreserveSig]int GetValue(ref PropertyKey key,out PropVariant value);
++        [PreserveSig]int SetValue(ref PropertyKey key,ref PropVariant value);
++        [PreserveSig]int Commit();
++    }
++    [StructLayout(LayoutKind.Sequential)]
++    private struct PropertyKey(Guid format,uint id){public Guid Format=format;public uint Id=id;}
++    [StructLayout(LayoutKind.Explicit,Size=24)]
++    private struct PropVariant
++    {
++        [FieldOffset(0)]public ushort Type;
++        [FieldOffset(8)]public IntPtr Pointer;
++        [FieldOffset(8)]public uint Number;
++    }
++    [DllImport("ole32.dll")]private static extern int PropVariantClear(ref PropVariant value);
++}

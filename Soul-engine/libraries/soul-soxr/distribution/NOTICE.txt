@@ -1,0 +1,16 @@
+This application uses the SoX Resampler Library (libsoxr) 0.1.3.
+Copyright (c) 2007-18 robs@users.sourceforge.net.
+Licensed under LGPL version 2.1 or (at your option) any later version.
+See COPYING.LGPL and the complete, unmodified source in soxr-0.1.3-source.tar.gz.
+The replaceable soxr.dll is dynamically linked. You may replace it with an ABI-
+compatible build, including a modified build. Reverse engineering for debugging
+modifications of the LGPL library is permitted under that license.
+
+Source: https://github.com/chirlu/soxr tag 0.1.3
+Archive SHA-256: db6ca1b1e8405c6ef92f8294fc123d910abf0a114003b3f0f13fa57a95fd62d0
+Rebuild with CMake and Visual Studio C tools (from the extracted source directory):
+cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DBUILD_SHARED_RUNTIME=OFF -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DWITH_OPENMP=OFF -DWITH_LSR_BINDINGS=OFF -DWITH_DEV_TRACE=OFF
+cmake --build build --config Release
+Find soxr.dll under build/bin/Release. Close Soul Player before replacing the DLL
+next to Soul Player.exe / soul-player.exe. Native library sources are unmodified.
+No warranty; see COPYING.LGPL. This notice applies to libsoxr, not other components.

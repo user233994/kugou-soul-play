@@ -1,0 +1,17 @@
+# Text diffs are automatic without changing the prepared byte-level snapshot.
+# Keep binary dependencies/resources out of text conversion.
+*.dll binary
+*.exe binary
+*.lib binary
+*.so binary
+*.dylib binary
+*.wasm binary
+*.bin binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.wav binary
+*.gz binary
+*.zip binary
+*.patch -text

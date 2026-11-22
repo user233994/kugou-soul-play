@@ -1,0 +1,9 @@
+[package]
+name = "soul-r8brain"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Phase-aware r8brain-free-src bindings for Soul Player"
+
+[build-dependencies]
+cc = "1"

@@ -1,0 +1,57 @@
+# Generated build/tool outputs; retain source dependencies and Cargo.lock.
+**/target/
+**/[Bb]in/
+**/[Oo]bj/
+**/node_modules/
+**/.build-tools/
+**/.vs/
+**/.idea/
+**/__pycache__/
+**/.pytest_cache/
+/release/
+/artifacts/
+
+# User data and credentials must not be uploaded.
+/data/
+**/*-profile/
+**/logs/
+**/cache/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.log
+*.binlog
+*.pdb
+*.pyc
+*.suo
+*.user
+*.userprefs
+*.rsuser
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+cookies*.json
+credentials*.json
+
+# Local verification outputs and before-state copies.
+/verification/*.json
+/verification/*.png
+/verification/*-before/
+/verification/*-published-probe/
+/verification/github-source-prep-*/
+/verification/offline-empty-nuget-feed/
+/verification/results/
+
+# OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Do NOT ignore all dll/exe/bin/json/gz: native dependencies, language data,
+# SQLx offline metadata, portable-defaults and corresponding library source
+# archives are deliberately included in this repository.
